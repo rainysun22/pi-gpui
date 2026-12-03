@@ -128,6 +128,10 @@ pub struct PiApp {
     widgets: Vec<(String, String, Vec<String>)>,
     disconnected: bool,
     last_rows: usize,
+    /// Last compaction outcome, shown in the session inspector.
+    compaction_note: Option<String>,
+    /// Last line that failed to parse, so repeated noise only warns once.
+    last_bad_line: Option<String>,
     me: WeakEntity<PiApp>,
 }
 
@@ -145,14 +149,30 @@ enum BannerKind {
     Error,
 }
 
+// ------------------------------------------------------------ extension ui
+
+/// Tell pi an extension dialog was dismissed. Without this the extension keeps
+/// waiting for an answer that never comes (pi's select/input/editor resolve to
+/// `undefined`, confirm resolves to `false`).
+fn cancel_extension_ui(cx: &mut App, request_id: &str) {
+    rpc::client(cx).send(model::extension_cancel_payload(request_id));
+}
+
 impl PiApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cwd = std::env::current_dir()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| ".".to_string());
-        let (client, events) = match PiClient::spawn(cwd.clone()) {
-            Ok((client, events)) => (client, Some(events)),
-            Err(_) => (PiClient::offline(cwd.clone()), None),
+        let (client, events, launch_error) = match PiClient::spawn(cwd.clone()) {
+            Ok((client, events)) => (client, Some(events), None),
+            Err(error) => (
+                PiClient::offline(cwd.clone()),
+                None,
+                Some(format!(
+                    "Could not start pi ({}): {error}. Install the pi CLI or pass --pi <path>.",
+                    PiClient::offline(cwd.clone()).program()
+                )),
+            ),
         };
         cx.set_global(ClientGlobal(client.clone()));
         cx.bind_keys([
@@ -199,8 +219,12 @@ impl PiApp {
             follow_up: Vec::new(),
             pending_images: Vec::new(),
             cwd,
-            banner: None,
-            banner_kind: BannerKind::Info,
+            banner: launch_error.clone(),
+            banner_kind: if launch_error.is_some() {
+                BannerKind::Error
+            } else {
+                BannerKind::Info
+            },
             activity: String::new(),
             show_sidebar: true,
             show_inspector: true,
@@ -216,8 +240,10 @@ impl PiApp {
             projects: Vec::new(),
             status_entries: Vec::new(),
             widgets: Vec::new(),
-            disconnected: false,
+            disconnected: launch_error.is_some(),
             last_rows: 1,
+            compaction_note: None,
+            last_bad_line: None,
             me: cx.entity().downgrade(),
         };
 
@@ -275,7 +301,10 @@ impl PiApp {
         let composer = app.composer.clone();
         composer.update(cx, |state, cx| state.focus(window, cx));
         app.refresh(cx);
-        app.banner = None;
+        match launch_error {
+            Some(error) => app.fail_banner(error),
+            None => app.banner = None,
+        }
         app
     }
 
@@ -297,7 +326,8 @@ impl PiApp {
     }
 
     fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match PiClient::spawn(self.cwd.clone()) {
+        let options = self.client.launch().clone().with_cwd(self.cwd.clone());
+        match PiClient::spawn_with(options) {
             Ok((client, events)) => {
                 self.client = client.clone();
                 cx.set_global(ClientGlobal(client));
@@ -308,7 +338,10 @@ impl PiApp {
                 self.refresh(cx);
             }
             Err(error) => {
-                self.fail_banner(format!("Reconnect failed: {error}"));
+                self.fail_banner(format!(
+                    "Could not start pi ({}): {error}",
+                    self.client.program()
+                ));
             }
         }
         cx.notify();
@@ -360,6 +393,7 @@ impl PiApp {
         match event {
             ClientEvent::Line(line) => {
                 let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    self.protocol_warning(&line, cx);
                     return;
                 };
                 match model::s(&value, "type").as_str() {
@@ -385,19 +419,13 @@ impl PiApp {
                     "thinking_level_changed" => {
                         self.status.thinking_level = model::s(&value, "level");
                     }
-                    "compaction_start" => {
-                        self.status.compacting = true;
-                        self.activity = format!("Compacting ({})", model::s(&value, "reason"));
-                    }
-                    "compaction_end" => {
-                        self.status.compacting = false;
-                        self.activity.clear();
-                        if model::b(&value, "aborted") {
-                            self.warn_banner("Compaction aborted");
-                        } else if let Some(error) = model::os(&value, "errorMessage") {
-                            self.fail_banner(format!("Compaction failed: {error}"));
-                        }
-                    }
+                    // pi reports `compaction_start`/`compaction_end` with a
+                    // `manual|threshold|overflow` reason; `auto_compaction_*` is
+                    // the same lifecycle when a build spells it that way.
+                    "compaction_start"
+                    | "compaction_end"
+                    | "auto_compaction_start"
+                    | "auto_compaction_end" => self.handle_compaction(&value, cx),
                     "auto_retry_start" => {
                         self.activity = format!(
                             "Retrying {}/{} in {}s",
@@ -464,13 +492,92 @@ impl PiApp {
                 self.disconnected = true;
                 self.status.streaming = false;
                 self.activity.clear();
-                self.fail_banner(match code {
-                    Some(code) => format!("pi exited with code {code}"),
-                    None => "pi exited".to_string(),
+                let never_connected = self.status.session_id.is_empty();
+                let program = self.client.program();
+                self.fail_banner(match (code, never_connected) {
+                    (Some(code), true) => format!(
+                        "pi exited with code {code} before connecting — check the pi CLI path ({program}) or start with --pi <path>"
+                    ),
+                    (Some(code), false) => {
+                        format!("pi exited with code {code} — press Reconnect to restart it")
+                    }
+                    (None, true) => format!(
+                        "pi exited before connecting — check the pi CLI path ({program}) or start with --pi <path>"
+                    ),
+                    (None, false) => "pi exited — press Reconnect to restart it".to_string(),
                 });
                 cx.notify();
             }
+            // The transport itself failed (pipe closed, write refused, process
+            // untrackable). Make it visible instead of dying in the console.
+            ClientEvent::TransportError(message) => {
+                self.disconnected = !self.client.is_alive();
+                self.status.streaming = false;
+                self.activity.clear();
+                self.fail_banner(message);
+                cx.notify();
+            }
         }
+    }
+
+    /// An unparsable line is worth one warning, not one per frame.
+    fn protocol_warning(&mut self, line: &str, cx: &mut Context<Self>) {
+        let preview = truncate(line.trim(), 120);
+        if self.last_bad_line.as_deref() == Some(preview.as_str()) {
+            return;
+        }
+        self.last_bad_line = Some(preview.clone());
+        self.warn_banner(format!("pi sent a line that is not JSON: {preview}"));
+        cx.notify();
+    }
+
+    /// Drive the compaction indicator from either event spelling.
+    fn handle_compaction(&mut self, value: &Value, cx: &mut Context<Self>) {
+        let Some(event) = model::parse_compaction(value) else {
+            return;
+        };
+        match event.phase {
+            model::CompactionPhase::Start => {
+                self.status.compacting = true;
+                self.status.auto_compacting = event.is_auto();
+                self.activity = if event.is_auto() {
+                    format!("Auto-compacting ({})…", event.reason)
+                } else {
+                    "Compacting…".to_string()
+                };
+            }
+            model::CompactionPhase::End => {
+                self.status.compacting = false;
+                self.status.auto_compacting = false;
+                self.activity.clear();
+                if event.aborted {
+                    self.compaction_note = Some(format!("{} aborted", event.label()));
+                    self.warn_banner(format!("{} aborted", event.label()));
+                } else if let Some(error) = &event.error {
+                    // pi's errorMessage usually already starts with "Compaction failed:".
+                    let reason = error
+                        .trim()
+                        .trim_start_matches("Compaction failed:")
+                        .trim()
+                        .to_string();
+                    let reason = if reason.is_empty() {
+                        error.trim().to_string()
+                    } else {
+                        reason
+                    };
+                    self.compaction_note = Some(format!("{} failed: {reason}", event.label()));
+                    self.fail_banner(format!("{} failed: {reason}", event.label()));
+                } else {
+                    self.compaction_note = Some(format!(
+                        "{} · {} → {} tokens",
+                        event.label(),
+                        format_tokens(event.tokens_before),
+                        format_tokens(event.tokens_after)
+                    ));
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn sync_scroller(&mut self, cx: &mut Context<Self>) {
@@ -588,6 +695,8 @@ impl PiApp {
             "new_session" | "switch_session" | "fork" | "clone" => {
                 if !model::b(&data, "cancelled") {
                     self.conv.clear();
+                    // The compaction note belongs to the session we just left.
+                    self.compaction_note = None;
                     self.sync_scroller(cx);
                     self.refresh(cx);
                     self.activity.clear();
@@ -739,13 +848,23 @@ impl PiApp {
                                 })
                         })
                         .collect();
-                    dialog.title(title.clone()).w(px(480.)).child(
-                        div()
-                            .id("ext-select-rows")
-                            .max_h(px(400.))
-                            .overflow_y_scroll()
-                            .child(v_flex().gap_1().children(rows)),
-                    )
+                    dialog
+                        .title(title.clone())
+                        .w(px(480.))
+                        .on_cancel({
+                            let request_id = request_id.clone();
+                            move |_, _, cx| {
+                                cancel_extension_ui(cx, &request_id);
+                                true
+                            }
+                        })
+                        .child(
+                            div()
+                                .id("ext-select-rows")
+                                .max_h(px(400.))
+                                .overflow_y_scroll()
+                                .child(v_flex().gap_1().children(rows)),
+                        )
                 });
             }
             "confirm" => {
@@ -757,6 +876,13 @@ impl PiApp {
                     dialog
                         .title(title.clone())
                         .w(px(460.))
+                        .on_cancel({
+                            let request_id = request_id.clone();
+                            move |_, _, cx| {
+                                cancel_extension_ui(cx, &request_id);
+                                true
+                            }
+                        })
                         .child(div().text_sm().child(message.clone()))
                         .footer(
                             DialogFooter::new()
@@ -798,6 +924,13 @@ impl PiApp {
                     dialog
                         .title(title.clone())
                         .w(px(if is_editor { 620. } else { 480. }))
+                        .on_cancel({
+                            let request_id = request_id.clone();
+                            move |_, _, cx| {
+                                cancel_extension_ui(cx, &request_id);
+                                true
+                            }
+                        })
                         .when(!placeholder.is_empty(), |this| {
                             this.child(
                                 div()
@@ -842,6 +975,25 @@ impl PiApp {
     // ------------------------------------------------------------ actions
 
     fn action(&mut self, action: UiAction, window: &mut Window, cx: &mut Context<Self>) {
+        let needs_pi = matches!(
+            action,
+            UiAction::NewSession
+                | UiAction::Stop
+                | UiAction::ClearQueue
+                | UiAction::AbortRetry
+                | UiAction::AbortBash
+                | UiAction::CycleModel
+                | UiAction::CycleThinking
+                | UiAction::CopyLastReply
+                | UiAction::LoadEntries
+                | UiAction::Retry
+                | UiAction::Refresh
+                | UiAction::ExportHtml
+                | UiAction::Clone
+        );
+        if needs_pi && !self.require_connection(cx) {
+            return;
+        }
         let client = rpc::client(cx);
         match action {
             UiAction::Refresh => self.refresh(cx),
@@ -926,6 +1078,9 @@ impl PiApp {
         if text.is_empty() {
             return;
         }
+        if !self.require_connection(cx) {
+            return;
+        }
         if let Some(command) = text.strip_prefix('!') {
             let command = command.trim().to_string();
             self.composer
@@ -961,7 +1116,26 @@ impl PiApp {
         cx.notify();
     }
 
+    /// Gate a command on a live pi process so the window says what is wrong
+    /// instead of silently dropping the request.
+    fn require_connection(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.client.is_alive() {
+            self.disconnected = false;
+            return true;
+        }
+        self.disconnected = true;
+        self.fail_banner(format!(
+            "pi is not running ({}). Press Reconnect, or pass --pi <path> if it lives elsewhere.",
+            self.client.program()
+        ));
+        cx.notify();
+        false
+    }
+
     fn run_bash(&mut self, command: String, exclude: bool, cx: &mut Context<Self>) {
+        if !self.require_connection(cx) {
+            return;
+        }
         let id = rpc::client(cx).request(
             "bash",
             json!({ "command": command, "excludeFromContext": exclude }),
@@ -1156,9 +1330,15 @@ impl PiApp {
     }
 
     /// Read-only view of the pi installation, packages and skills.
-    fn open_skill_dialog(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let doc = model::skill_doc(&name);
-        let title = name.clone();
+    fn open_skill_dialog(
+        &mut self,
+        name: String,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = model::skill_doc(&path);
+        let title = format!("{name}  ·  {path}");
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .title(title.clone())
@@ -1180,8 +1360,35 @@ impl PiApp {
         });
     }
 
+    /// Skills pi reports for this workspace. `get_commands` is the authority —
+    /// it has already applied pi's discovery rules (project dirs, user dirs,
+    /// package skills) — so the on-disk scan is only a fallback for the window
+    /// before pi answers, or when it is not running.
+    fn skills(&self) -> Vec<model::SkillRef> {
+        let reported: Vec<model::SkillRef> = self
+            .commands
+            .iter()
+            .filter(|command| command.is_skill())
+            .map(|command| model::SkillRef {
+                name: command.skill_name(),
+                path: command.path.clone(),
+                scope: if command.scope.is_empty() {
+                    "session".to_string()
+                } else {
+                    command.scope.clone()
+                },
+            })
+            .collect();
+        if reported.is_empty() {
+            model::scan_skills(&self.cwd)
+        } else {
+            reported
+        }
+    }
+
     fn open_about_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let info = model::runtime_info();
+        let info = model::runtime_info(&self.cwd);
+        let skills = self.skills();
         let session_id = self.status.session_id.clone();
         let disconnected = self.disconnected;
         let me = self.me.clone();
@@ -1240,10 +1447,20 @@ impl PiApp {
                     .pt_1()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("SKILLS ({})", info.skills.len())),
+                    .child(format!("SKILLS ({})", skills.len())),
             );
-            for skill in &info.skills {
-                let name = skill.clone();
+            if skills.is_empty() {
+                rows = rows.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("none found"),
+                );
+            }
+            for skill in &skills {
+                let name = skill.name.clone();
+                let path = skill.path.clone();
+                let label = format!("{}  ·  {}", skill.name, skill.scope);
                 let me_open = me.clone();
                 rows = rows.child(
                     h_flex()
@@ -1255,7 +1472,7 @@ impl PiApp {
                                 .min_w_0()
                                 .truncate()
                                 .text_xs()
-                                .child(name.clone()),
+                                .child(label.clone()),
                         )
                         .child(
                             Button::new(format!("skill-{name}"))
@@ -1265,8 +1482,9 @@ impl PiApp {
                                 .on_click(move |_: &ClickEvent, window, cx| {
                                     window.close_dialog(cx);
                                     let name = name.clone();
+                                    let path = path.clone();
                                     let _ = me_open.update(cx, |app, cx| {
-                                        app.open_skill_dialog(name, window, cx)
+                                        app.open_skill_dialog(name, path, window, cx)
                                     });
                                 }),
                         ),
@@ -2971,6 +3189,20 @@ impl PiApp {
             "Auto-compact",
             on_off(self.status.auto_compaction),
         ));
+        if self.status.compacting {
+            rows.push(field_row(
+                theme,
+                "Compacting",
+                if self.status.auto_compacting {
+                    "automatic (context full)".to_string()
+                } else {
+                    "requested".to_string()
+                },
+            ));
+        }
+        if let Some(note) = &self.compaction_note {
+            rows.push(field_row(theme, "Last compaction", truncate(note, 40)));
+        }
         rows.push(field_row(
             theme,
             "Auto-retry",

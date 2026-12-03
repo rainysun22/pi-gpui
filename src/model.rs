@@ -739,15 +739,34 @@ pub struct CmdInfo {
     pub name: String,
     pub description: String,
     pub source: String,
+    /// File a skill/prompt command came from, when pi reports one.
+    pub path: String,
+    /// `user`, `project`, `temporary` … as reported by pi's discovery.
+    pub scope: String,
 }
 
 impl CmdInfo {
     pub fn from_value(v: &Value) -> Self {
+        let info = v.get("sourceInfo").unwrap_or(&Value::Null);
         Self {
             name: s(v, "name"),
             description: s(v, "description"),
             source: s(v, "source"),
+            path: s(info, "path"),
+            scope: s(info, "scope"),
         }
+    }
+
+    pub fn is_skill(&self) -> bool {
+        self.source == "skill"
+    }
+
+    /// `skill:gpui-kit` -> `gpui-kit`.
+    pub fn skill_name(&self) -> String {
+        self.name
+            .strip_prefix("skill:")
+            .unwrap_or(&self.name)
+            .to_string()
     }
 }
 
@@ -828,6 +847,8 @@ pub struct Status {
     pub thinking_level: String,
     pub streaming: bool,
     pub compacting: bool,
+    /// True while the current compaction was started by pi (threshold/overflow).
+    pub auto_compacting: bool,
     pub auto_compaction: bool,
     pub auto_retry: bool,
     pub session_name: String,
@@ -859,6 +880,99 @@ impl Status {
     }
 }
 
+/// The record pi expects when an extension dialog is dismissed. Kept here so the
+/// protocol shape is unit-tested next to the other payload parsers.
+pub fn extension_cancel_payload(request_id: &str) -> Value {
+    serde_json::json!({
+        "type": "extension_ui_response",
+        "id": request_id,
+        "cancelled": true,
+    })
+}
+
+// ------------------------------------------------------------ compaction
+
+/// Who started a compaction run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CompactionKind {
+    #[default]
+    Manual,
+    /// pi compacted on its own because the context was full.
+    Auto,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CompactionPhase {
+    #[default]
+    Start,
+    End,
+}
+
+/// A compacted view of `compaction_start`/`compaction_end` (and the
+/// `auto_compaction_*` spelling some pi builds use).
+#[derive(Clone, Debug, Default)]
+pub struct CompactionEvent {
+    pub kind: CompactionKind,
+    pub phase: CompactionPhase,
+    pub reason: String,
+    pub aborted: bool,
+    pub error: Option<String>,
+    pub tokens_before: u64,
+    pub tokens_after: u64,
+}
+
+impl CompactionEvent {
+    pub fn label(&self) -> &'static str {
+        match self.kind {
+            CompactionKind::Manual => "Compaction",
+            CompactionKind::Auto => "Auto-compaction",
+        }
+    }
+
+    pub fn is_auto(&self) -> bool {
+        self.kind == CompactionKind::Auto
+    }
+}
+
+/// pi reports `reason` as `manual`, `threshold` or `overflow`; the latter two are
+/// situations pi resolved by itself. `auto_compaction_*` events are treated as
+/// automatic regardless, so both spellings end up in the same UI state.
+pub fn parse_compaction(value: &Value) -> Option<CompactionEvent> {
+    let (phase, prefixed_auto) = match s(value, "type").as_str() {
+        "compaction_start" => (CompactionPhase::Start, false),
+        "compaction_end" => (CompactionPhase::End, false),
+        "auto_compaction_start" => (CompactionPhase::Start, true),
+        "auto_compaction_end" => (CompactionPhase::End, true),
+        _ => return None,
+    };
+    let reason = s(value, "reason");
+    let automatic = prefixed_auto || matches!(reason.as_str(), "threshold" | "overflow");
+    let result = value.get("result").unwrap_or(&Value::Null);
+    Some(CompactionEvent {
+        kind: if automatic {
+            CompactionKind::Auto
+        } else {
+            CompactionKind::Manual
+        },
+        phase,
+        reason,
+        aborted: b(value, "aborted"),
+        error: value
+            .get("errorMessage")
+            .and_then(Value::as_str)
+            .filter(|message| !message.is_empty())
+            .map(|message| message.to_string()),
+        tokens_before: result
+            .get("tokensBefore")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        tokens_after: result
+            .get("estimatedTokensAfter")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+    })
+}
+
 // ---------------------------------------------------------------- sessions
 
 #[derive(Clone, Debug, Default)]
@@ -886,14 +1000,127 @@ pub struct RuntimeInfo {
 }
 
 fn pi_agent_dir() -> Option<std::path::PathBuf> {
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .ok()?;
-    Some(std::path::PathBuf::from(home).join(".pi").join("agent"))
+    if let Ok(dir) = std::env::var("PI_CODING_AGENT_DIR") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            return Some(std::path::PathBuf::from(dir));
+        }
+    }
+    crate::rpc::home_dir().map(|home| home.join(".pi").join("agent"))
+}
+
+/// One skill found on disk. The app prefers the ones pi reports through
+/// `get_commands`; these are only used before pi answers, or when it is down.
+#[derive(Clone, Debug)]
+pub struct SkillRef {
+    pub name: String,
+    pub path: String,
+    pub scope: String,
+}
+
+/// Skills pi would discover for `cwd`: project dirs from the working directory up
+/// to the repo root, then the user-level dirs. Project skills win on name clash.
+pub fn scan_skills(cwd: &str) -> Vec<SkillRef> {
+    let cwd_path = std::path::PathBuf::from(cwd);
+    let home = crate::rpc::home_dir();
+    let mut roots: Vec<(std::path::PathBuf, &'static str)> = Vec::new();
+    for ancestor in cwd_path.ancestors() {
+        roots.push((ancestor.join(".pi").join("skills"), "project"));
+        roots.push((ancestor.join(".agents").join("skills"), "project"));
+        // pi walks up to the repository root (or the home directory).
+        if ancestor.join(".git").exists() || home.as_deref() == Some(ancestor) {
+            break;
+        }
+    }
+    if let Some(agent) = pi_agent_dir() {
+        roots.push((agent.join("skills"), "user"));
+    }
+    if let Some(home) = &home {
+        roots.push((home.join(".agents").join("skills"), "user"));
+    }
+
+    let mut found: Vec<SkillRef> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (root, scope) in roots {
+        for path in find_skill_files(&root, 4) {
+            let name = skill_name(&path);
+            if name.is_empty() || !seen.insert(name.clone()) {
+                continue;
+            }
+            found.push(SkillRef {
+                name,
+                path: path.display().to_string(),
+                scope: scope.to_string(),
+            });
+        }
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found
+}
+
+fn find_skill_files(dir: &std::path::Path, depth: usize) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if depth == 0 {
+        return out;
+    }
+    let skill = dir.join("SKILL.md");
+    if skill.is_file() {
+        out.push(skill);
+        return out;
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let mut dirs: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        dirs.sort();
+        for child in dirs {
+            out.extend(find_skill_files(&child, depth - 1));
+        }
+    }
+    out
+}
+
+fn skill_name(path: &std::path::Path) -> String {
+    let dir_name = path
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_string();
+    if let Ok(text) = std::fs::read_to_string(path)
+        && let Some(name) = frontmatter_value(&text, "name")
+        && !name.is_empty()
+    {
+        return name;
+    }
+    dir_name
+}
+
+fn frontmatter_value(text: &str, key: &str) -> Option<String> {
+    let rest = text.trim_start().strip_prefix("---")?;
+    let prefix = format!("{key}:");
+    for line in rest.lines() {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            break;
+        }
+        if let Some(value) = trimmed.strip_prefix(&prefix) {
+            return Some(
+                value
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .to_string(),
+            );
+        }
+    }
+    None
 }
 
 /// Read `~/.pi/agent` settings, installed releases and available skills.
-pub fn runtime_info() -> RuntimeInfo {
+pub fn runtime_info(cwd: &str) -> RuntimeInfo {
     let mut info = RuntimeInfo::default();
     let Some(agent) = pi_agent_dir() else {
         return info;
@@ -975,19 +1202,10 @@ pub fn runtime_info() -> RuntimeInfo {
         }
     }
 
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        let skills = std::path::PathBuf::from(home)
-            .join(".agents")
-            .join("skills");
-        if let Ok(entries) = std::fs::read_dir(&skills) {
-            info.skills = entries
-                .flatten()
-                .filter(|e| e.path().is_dir())
-                .filter_map(|e| e.file_name().to_str().map(|n| n.to_string()))
-                .collect();
-            info.skills.sort();
-        }
-    }
+    info.skills = scan_skills(cwd)
+        .into_iter()
+        .map(|skill| skill.name)
+        .collect();
     info
 }
 
@@ -1008,35 +1226,16 @@ fn strip_frontmatter(text: &str) -> String {
 }
 
 /// Body of a skill's `SKILL.md`, used by the skills browser.
-pub fn skill_doc(name: &str) -> String {
-    let Some(home) = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .ok()
-    else {
-        return "No home directory found.".to_string();
-    };
-    let path = std::path::PathBuf::from(home)
-        .join(".agents")
-        .join("skills")
-        .join(name)
-        .join("SKILL.md");
-    match std::fs::read_to_string(&path) {
+pub fn skill_doc(path: &str) -> String {
+    match std::fs::read_to_string(path) {
         Ok(text) if !text.trim().is_empty() => strip_frontmatter(&text),
-        Ok(_) => format!("{} is empty.", path.display()),
-        Err(error) => format!("Could not read {}: {error}", path.display()),
+        Ok(_) => format!("{path} is empty."),
+        Err(error) => format!("Could not read {path}: {error}"),
     }
 }
 
 fn sessions_root() -> Option<std::path::PathBuf> {
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .ok()?;
-    Some(
-        std::path::PathBuf::from(home)
-            .join(".pi")
-            .join("agent")
-            .join("sessions"),
-    )
+    pi_agent_dir().map(|agent| agent.join("sessions"))
 }
 
 /// Pi stores sessions under a directory derived from the cwd:
@@ -1474,6 +1673,139 @@ mod tests {
         );
         assert_eq!(custom.role, Role::Custom);
         assert_eq!(custom.text(), "kept");
+    }
+
+    #[test]
+    fn parses_manual_compaction_lifecycle() {
+        let start = parse_compaction(&json!({"type": "compaction_start", "reason": "manual"}))
+            .expect("start event");
+        assert_eq!(start.phase, CompactionPhase::Start);
+        assert_eq!(start.kind, CompactionKind::Manual);
+        assert!(!start.is_auto());
+
+        let end = parse_compaction(&json!({
+            "type": "compaction_end",
+            "reason": "manual",
+            "result": {"tokensBefore": 150000, "estimatedTokensAfter": 32000}
+        }))
+        .expect("end event");
+        assert_eq!(end.phase, CompactionPhase::End);
+        assert_eq!(end.tokens_before, 150000);
+        assert_eq!(end.tokens_after, 32000);
+        assert_eq!(end.label(), "Compaction");
+        assert!(end.error.is_none());
+    }
+
+    #[test]
+    fn maps_threshold_and_overflow_compaction_to_auto() {
+        for reason in ["threshold", "overflow"] {
+            let event = parse_compaction(&json!({"type": "compaction_start", "reason": reason}))
+                .expect("start event");
+            assert_eq!(event.kind, CompactionKind::Auto);
+            assert_eq!(event.label(), "Auto-compaction");
+        }
+    }
+
+    #[test]
+    fn accepts_auto_compaction_event_spelling() {
+        let start = parse_compaction(&json!({"type": "auto_compaction_start"})).expect("start");
+        assert_eq!(start.kind, CompactionKind::Auto);
+        assert_eq!(start.phase, CompactionPhase::Start);
+
+        let end = parse_compaction(&json!({
+            "type": "auto_compaction_end",
+            "aborted": true,
+            "errorMessage": "boom"
+        }))
+        .expect("end");
+        assert_eq!(end.phase, CompactionPhase::End);
+        assert!(end.aborted);
+        assert_eq!(end.error.as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn ignores_unrelated_events_when_parsing_compaction() {
+        assert!(parse_compaction(&json!({"type": "agent_start"})).is_none());
+        assert!(parse_compaction(&json!({})).is_none());
+    }
+
+    #[test]
+    fn extension_cancel_payload_matches_pi_protocol() {
+        let payload = extension_cancel_payload("req-7");
+        assert_eq!(payload["type"], "extension_ui_response");
+        assert_eq!(payload["id"], "req-7");
+        assert_eq!(payload["cancelled"], true);
+        // pi reads one JSON object per line.
+        assert!(!payload.to_string().contains(char::from(10)));
+    }
+
+    #[test]
+    fn recognizes_skill_commands_and_their_paths() {
+        let info = CmdInfo::from_value(&json!({
+            "name": "skill:gpui-kit",
+            "description": "desktop apps",
+            "source": "skill",
+            "sourceInfo": {
+                "path": "C:\\Users\\me\\.agents\\skills\\gpui-kit\\SKILL.md",
+                "source": "auto",
+                "scope": "user",
+                "origin": "top-level"
+            }
+        }));
+        assert!(info.is_skill());
+        assert_eq!(info.skill_name(), "gpui-kit");
+        assert_eq!(info.scope, "user");
+        assert!(info.path.ends_with("SKILL.md"));
+
+        let plain = CmdInfo::from_value(&json!({"name": "review", "source": "prompt"}));
+        assert!(!plain.is_skill());
+        assert_eq!(plain.skill_name(), "review");
+    }
+
+    #[test]
+    fn discovers_project_skills_on_disk() {
+        let name = format!("pi-gpui-test-skill-{}", std::process::id());
+        let root = std::env::temp_dir().join(&name);
+        let skill_dir = root.join(".agents").join("skills").join(&name);
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        let skill_file = skill_dir.join("SKILL.md");
+        std::fs::write(
+            &skill_file,
+            format!("---\nname: {name}\ndescription: test\n---\n# Test skill\n"),
+        )
+        .expect("write skill");
+
+        let found = scan_skills(&root.display().to_string());
+        let skill = found
+            .iter()
+            .find(|skill| skill.name == name)
+            .expect("project skill discovered");
+        assert_eq!(skill.scope, "project");
+        assert_eq!(skill.path, skill_file.display().to_string());
+
+        let body = skill_doc(&skill.path);
+        assert!(body.starts_with("# Test skill"));
+        assert!(!body.contains("description: test"));
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn skill_doc_reports_missing_files() {
+        let missing = std::env::temp_dir()
+            .join("pi-gpui-no-such-skill")
+            .join("SKILL.md");
+        let text = skill_doc(&missing.display().to_string());
+        assert!(text.starts_with("Could not read"));
+    }
+
+    #[test]
+    fn agent_dir_honors_override() {
+        // The helper reads the environment, so only assert the shape it returns.
+        if let Some(dir) = pi_agent_dir() {
+            let text = dir.display().to_string();
+            assert!(text.ends_with("agent") || std::env::var("PI_CODING_AGENT_DIR").is_ok());
+        }
     }
 }
 

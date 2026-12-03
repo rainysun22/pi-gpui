@@ -38,12 +38,17 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 - Slash commands reported by pi (extensions, prompt templates, skills) in the sidebar;
   clicking one inserts it into the composer.
 - Full extension-UI protocol: `select`, `confirm`, `input`, `editor` render as dialogs
-  and reply with the chosen value; `notify`, `setStatus`, `setWidget`, `setTitle` and
+  and reply with the chosen value; dismissing one (Escape, the close button, the
+  backdrop or Cancel) sends the protocol's `cancelled` response so extensions never
+  hang waiting for an answer. `notify`, `setStatus`, `setWidget`, `setTitle` and
   `set_editor_text` update the banner, status bar, composer surroundings and window
   title.
 - Model picker with pricing/context metadata, thinking-level picker, model and thinking
   cycling, auto-compaction/retry switches.
-- Reconnect after pi exits (header gear → *pi runtime* → Reconnect).
+- Compaction events (manual or automatic) drive the inspector's compaction state and
+  leave a "last compaction" note with token counts or the failure reason.
+- Reconnect after pi exits, with the transport failure surfaced in the banner instead
+  of only on stderr.
 
 **Runtime info**
 
@@ -73,10 +78,30 @@ light/dark theme live here too.
 cargo run --release
 ```
 
-The binary starts `pi` in the current working directory. Requirements:
+The binary starts `pi --mode rpc` in the current working directory. On Windows it goes
+through the `pi` `.cmd` shim (`cmd /C`); on macOS and Linux it spawns the binary
+directly. Requirements:
 
-- the `pi` CLI on `PATH` (or reachable through `cmd /C pi`)
+- the `pi` CLI on `PATH`, in a well-known install location, or passed explicitly
 - Windows for clipboard image paste (other platforms can still attach images by path)
+
+### Options
+
+```bash
+pi-gpui --pi /opt/homebrew/bin/pi     # explicit CLI path
+pi-gpui --approve-project             # trust project resources (.pi, .agents/skills)
+```
+
+`--pi` also accepts `--pi=<path>` and can be replaced by `PI_GPUI_PI_BIN`. The project
+trust flag is **off by default** — pi's own trust policy decides — and it can also be
+enabled with `PI_GPUI_APPROVE_PROJECT=1`. It only affects project resources; it is not
+a tool-execution approval.
+
+Skills are listed from pi's `get_commands` response (`source: "skill"`, with the exact
+`SKILL.md` path), so the app shows what the agent actually loaded. When pi is not
+connected the browser falls back to scanning `~/.pi/agent/skills`, `~/.agents/skills`,
+`<project>/.pi/skills` and `<project>/.agents/skills` (walking up to the repo root),
+honouring `PI_CODING_AGENT_DIR`.
 
 ## Layout
 
@@ -97,4 +122,7 @@ cargo test
 ```
 
 `src/model.rs` covers message parsing, streaming deltas, tool execution folding, session
-title extraction, directory encoding, stats and formatting.
+title extraction, directory encoding, stats and formatting, compaction event mapping
+(manual vs automatic), extension-UI cancel payloads and skill discovery.
+`src/rpc.rs` covers launch options (no implicit `--approve`), program resolution,
+missing-binary detection and base64.
