@@ -32,6 +32,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::model::{
@@ -39,6 +40,7 @@ use crate::model::{
     ToolStatus, format_cost, format_tokens,
 };
 use crate::rpc::{self, ClientEvent, ClientGlobal, PiClient};
+use transport::PromptRollback;
 
 actions!(
     pi,
@@ -141,15 +143,22 @@ pub struct PiApp {
     compaction_note: Option<String>,
     /// Last line that failed to parse, so repeated noise only warns once.
     last_bad_line: Option<String>,
+    /// Requests whose response still has to be applied, keyed by `rpc-N`.
+    pending: HashMap<String, PromptRollback>,
+    /// Extension-UI dialogs pi is still waiting for.
+    ext_requests: model::ExtRequestTable,
+    /// The extension dialog currently in front, if any.
+    open_ext_dialog: Option<String>,
+    /// Set between asking for another session and its response, so events that
+    /// still belong to the session we are leaving are ignored.
+    switching: bool,
+    /// Last response that arrived for a request we no longer track.
+    last_late_response: Option<String>,
     me: WeakEntity<PiApp>,
 }
 
 /// One session-log entry, as returned by the `get_entries` RPC command.
-pub struct EntryRow {
-    pub id: String,
-    pub kind: String,
-    pub preview: String,
-}
+pub(crate) use crate::model::EntryRow;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BannerKind {
@@ -160,11 +169,48 @@ enum BannerKind {
 
 // ------------------------------------------------------------ extension ui
 
-/// Tell pi an extension dialog was dismissed. Without this the extension keeps
-/// waiting for an answer that never comes (pi's select/input/editor resolve to
-/// `undefined`, confirm resolves to `false`).
-pub(super) fn cancel_extension_ui(cx: &mut App, request_id: &str) {
-    rpc::client(cx).send(model::extension_cancel_payload(request_id));
+impl PiApp {
+    /// Answer an extension dialog exactly once. `None` means pi already resolved
+    /// it (timeout) or the user closed it, so nothing is sent.
+    pub(super) fn respond_extension_ui(
+        &mut self,
+        id: &str,
+        payload: Value,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.ext_requests.resolve(id).is_none() {
+            return false;
+        }
+        if self.open_ext_dialog.as_deref() == Some(id) {
+            self.open_ext_dialog = None;
+        }
+        rpc::client(cx).send(payload);
+        true
+    }
+
+    /// Dismiss an extension dialog the user closed, telling pi why.
+    pub(super) fn cancel_extension_ui(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        self.respond_extension_ui(id, model::extension_cancel_payload(id), cx)
+    }
+
+    /// pi's own timeout fired: close our dialog without answering.
+    pub(super) fn expire_extension_ui(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ext_requests.expire(id).is_none() {
+            return;
+        }
+        let mine = self.open_ext_dialog.as_deref() == Some(id);
+        if mine {
+            self.open_ext_dialog = None;
+            window.close_dialog(cx);
+        }
+        self.warn_banner("Extension prompt timed out before an answer was given");
+        cx.notify();
+    }
 }
 
 impl PiApp {
@@ -253,6 +299,11 @@ impl PiApp {
             last_rows: 1,
             compaction_note: None,
             last_bad_line: None,
+            pending: HashMap::new(),
+            ext_requests: model::ExtRequestTable::default(),
+            open_ext_dialog: None,
+            switching: false,
+            last_late_response: None,
             me: cx.entity().downgrade(),
         };
 

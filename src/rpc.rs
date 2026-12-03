@@ -8,6 +8,7 @@
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui_kit::{App, Global};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -109,6 +110,10 @@ pub struct PiClient {
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     child: Arc<Mutex<Option<Child>>>,
     next_id: Arc<Mutex<u64>>,
+    /// Which command each outstanding request id belongs to. A response is only
+    /// applied while its id is still here, so a late or duplicated response can
+    /// never overwrite newer state.
+    issued: Arc<Mutex<HashMap<String, String>>>,
     /// Kept so transport failures can be reported as events; `None` for an
     /// offline client that never had a process.
     events: Option<UnboundedSender<ClientEvent>>,
@@ -128,6 +133,7 @@ impl PiClient {
             stdin: Arc::new(Mutex::new(None)),
             child: Arc::new(Mutex::new(None)),
             next_id: Arc::new(Mutex::new(0)),
+            issued: Arc::new(Mutex::new(HashMap::new())),
             events: None,
             alive: Arc::new(AtomicBool::new(false)),
             launch: LaunchOptions::new(cwd),
@@ -244,6 +250,7 @@ impl PiClient {
                 stdin: Arc::new(Mutex::new(stdin)),
                 child,
                 next_id: Arc::new(Mutex::new(0)),
+                issued: Arc::new(Mutex::new(HashMap::new())),
                 events: Some(tx),
                 alive,
                 launch: options,
@@ -284,8 +291,18 @@ impl PiClient {
         let mut record = params;
         record["type"] = json!(kind);
         record["id"] = json!(id);
+        if let Ok(mut issued) = self.issued.lock() {
+            issued.insert(id.clone(), kind.to_string());
+        }
         self.deliver(kind, &record.to_string());
         id
+    }
+
+    /// Claim the command a response id belongs to. `None` means the id was
+    /// never issued here, was already answered, or the request timed out — the
+    /// caller must not apply such a response.
+    pub fn take_issued(&self, id: &str) -> Option<String> {
+        self.issued.lock().ok()?.remove(id)
     }
 
     /// Send a protocol record verbatim, used for extension-UI responses that
@@ -607,5 +624,31 @@ mod tests {
             .to_string_lossy()
             .to_string();
         assert!(missing_program_hint(&missing).is_some());
+    }
+}
+
+#[cfg(test)]
+mod issued_tests {
+    use super::*;
+
+    #[test]
+    fn a_response_id_can_only_be_claimed_once() {
+        let client = PiClient::offline(".".to_string());
+        let first = client.request("get_state", json!({}));
+        let second = client.request("get_state", json!({}));
+        assert_ne!(
+            first, second,
+            "concurrent same-command requests get own ids"
+        );
+
+        assert_eq!(client.take_issued(&first).as_deref(), Some("get_state"));
+        // A duplicate or late response for the same id must be ignored.
+        assert_eq!(client.take_issued(&first), None);
+        // The other in-flight request is still claimable.
+        assert_eq!(client.take_issued(&second).as_deref(), Some("get_state"));
+        assert_eq!(client.take_issued(&second), None);
+        // Never-issued ids (and ids from a previous client) are not claimable.
+        assert_eq!(client.take_issued("rpc-999"), None);
+        assert_eq!(client.take_issued(""), None);
     }
 }

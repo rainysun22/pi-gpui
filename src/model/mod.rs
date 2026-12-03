@@ -11,6 +11,7 @@ mod compaction;
 mod conversation;
 mod message;
 mod meta;
+mod policy;
 mod runtime;
 mod session;
 #[cfg(test)]
@@ -23,6 +24,7 @@ pub(crate) use compaction::*;
 pub(crate) use conversation::*;
 pub(crate) use message::*;
 pub(crate) use meta::*;
+pub(crate) use policy::*;
 pub(crate) use runtime::*;
 pub(crate) use session::*;
 pub(crate) use usage::*;

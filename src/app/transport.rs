@@ -4,9 +4,58 @@
 use super::platform::read_clipboard_png;
 use super::util::*;
 use super::*;
+use std::time::Duration;
+
+/// What a `prompt` command still owes the view if its answer goes wrong.
+pub(super) struct PromptRollback {
+    pub(super) text: String,
+    pub(super) images: Vec<(String, String, String)>,
+    /// The streaming flag the view had before it submitted.
+    pub(super) was_streaming: bool,
+}
 
 impl PiApp {
     // ------------------------------------------------------------ transport
+
+    /// Undo the optimistic turn state of a `prompt` that never started a turn,
+    /// putting the text and images back where the user left them.
+    pub(super) fn restore_prompt(
+        &mut self,
+        rollback: PromptRollback,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.status.streaming = rollback.was_streaming;
+        if !rollback.was_streaming {
+            self.activity.clear();
+        }
+        if !rollback.text.is_empty() {
+            let current = self.composer.read(cx).value().to_string();
+            let text = model::merge_queued_text(&current, &[rollback.text]);
+            self.composer
+                .update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+        if self.pending_images.is_empty() && !rollback.images.is_empty() {
+            self.pending_images = rollback.images;
+        }
+    }
+
+    /// Apply the state change a prompt response implies.
+    pub(super) fn apply_prompt_tick(&mut self, tick: model::PromptTick, cx: &mut Context<Self>) {
+        if let Some(streaming) = tick.streaming {
+            self.status.streaming = streaming;
+        }
+        match tick.activity {
+            model::Activity::Unchanged => {}
+            model::Activity::Set(text) => self.activity = text.to_string(),
+            model::Activity::Clear => self.activity.clear(),
+        }
+        if tick.refresh {
+            let client = rpc::client(cx);
+            client.request("get_messages", json!({}));
+            client.request("get_session_stats", json!({}));
+        }
+    }
 
     /// Pump a client's event stream into this view until it closes.
     pub(super) fn attach_events(
@@ -100,7 +149,7 @@ impl PiApp {
                     return;
                 };
                 match model::s(&value, "type").as_str() {
-                    "response" => self.handle_response(&value, cx),
+                    "response" => self.handle_response(&value, window, cx),
                     "agent_start" => {
                         self.status.streaming = true;
                         self.banner = None;
@@ -160,6 +209,7 @@ impl PiApp {
                         ));
                     }
                     "extension_ui_request" => self.handle_extension_ui(&value, window, cx),
+                    "entry_appended" => self.append_entry(&value, cx),
                     "bash_execution_update" => {
                         let id = model::s(&value, "id");
                         let delta = model::s(&value, "delta");
@@ -174,7 +224,6 @@ impl PiApp {
                     | "turn_start"
                     | "turn_end"
                     | "agent_end"
-                    | "entry_appended"
                     | "tool_execution_start"
                     | "tool_execution_update"
                     | "tool_execution_end" => {
@@ -284,6 +333,66 @@ impl PiApp {
         cx.notify();
     }
 
+    /// What a `prompt` command still owes the view if its answer goes wrong:
+    /// the text, the attachments, and the streaming flag to restore.
+    pub(super) fn handle_prompt_response(
+        &mut self,
+        data: &Value,
+        rollback: Option<PromptRollback>,
+        cx: &mut Context<Self>,
+    ) {
+        let disposition = model::Disposition::parse(&model::s(data, "disposition"));
+        let was_streaming = rollback
+            .as_ref()
+            .map(|rollback| rollback.was_streaming)
+            .unwrap_or(self.status.streaming);
+        let tick = model::PromptTick::from_response(disposition, was_streaming);
+        self.apply_prompt_tick(tick, cx);
+        if disposition == model::Disposition::Unknown {
+            // pi answered without a disposition: keep whatever the events said.
+            self.note_late_response(
+                &format!(
+                    "prompt response without a disposition ({})",
+                    disposition.as_str()
+                ),
+                cx,
+            );
+        }
+    }
+
+    /// One note per distinct late/duplicated response, not one per frame.
+    pub(super) fn note_late_response(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.last_late_response.as_deref() == Some(id) {
+            return;
+        }
+        self.last_late_response = Some(id.to_string());
+        self.warn_banner(format!(
+            "Ignored a response pi-gpui is no longer waiting for ({id})"
+        ));
+        cx.notify();
+    }
+
+    /// Track a session-log entry as pi appends it, without a full reload.
+    pub(super) fn append_entry(&mut self, value: &Value, cx: &mut Context<Self>) {
+        // Events can still arrive for the session we are leaving.
+        if self.switching {
+            return;
+        }
+        let Some(entry) = value.get("entry") else {
+            return;
+        };
+        let row = entry_row(entry);
+        if row.id.is_empty() {
+            return;
+        }
+        let structural = model::entry_changes_tree(&row.kind);
+        model::upsert_entry(&mut self.entries, row);
+        if structural {
+            rpc::client(cx).request("get_tree", json!({}));
+        }
+        cx.notify();
+    }
+
     pub(super) fn sync_scroller(&mut self, cx: &mut Context<Self>) {
         let count = self.conv.rows().max(1);
         if count != self.last_rows {
@@ -296,20 +405,51 @@ impl PiApp {
         }
     }
 
-    pub(super) fn handle_response(&mut self, value: &Value, cx: &mut Context<Self>) {
-        let command = model::s(value, "command");
+    pub(super) fn handle_response(
+        &mut self,
+        value: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let response_id = model::s(value, "id");
+        // A response only counts while its id is still tracked here; anything
+        // else is late, duplicated, or from a request that already timed out.
+        let command = if response_id.is_empty() {
+            model::s(value, "command")
+        } else {
+            match rpc::client(cx).take_issued(&response_id) {
+                Some(command) => command,
+                None => {
+                    self.note_late_response(&response_id, cx);
+                    return;
+                }
+            }
+        };
+        let rollback = self.pending.remove(&response_id);
         if !model::b(value, "success") {
             let error = model::s(value, "error");
-            self.fail_banner(if error.is_empty() {
+            let mut message = if error.is_empty() {
                 format!("`{command}` failed")
             } else {
                 error
-            });
+            };
+            let was_streaming = self.status.streaming;
+            if let Some(rollback) = rollback {
+                if !rollback.text.is_empty() {
+                    message = format!("{message} — the message is back in the editor");
+                }
+                self.restore_prompt(rollback, window, cx);
+            } else if command == "prompt" {
+                let tick = model::PromptTick::without_turn(true, was_streaming);
+                self.apply_prompt_tick(tick, cx);
+            }
+            self.fail_banner(message);
             cx.notify();
             return;
         }
         let data = value.get("data").cloned().unwrap_or(Value::Null);
         match command.as_str() {
+            "prompt" => self.handle_prompt_response(&data, rollback, cx),
             "get_state" => {
                 self.status.apply(&data);
                 if self
@@ -374,6 +514,27 @@ impl PiApp {
                 }
             }
             "clear_queue" => {
+                // Nothing queued may be dropped: put it back in the editor.
+                //
+                // The response is authoritative: pi empties its `queue_update`
+                // before answering, so the local mirror is usually already
+                // gone by the time this arrives. Keep any local text the
+                // response does not mention (older pi builds send no data).
+                let from_response = string_list(&data, "steering")
+                    .into_iter()
+                    .chain(string_list(&data, "followUp"));
+                let from_mirror = self.steering.iter().chain(self.follow_up.iter()).cloned();
+                let queued = model::queued_texts(from_response, from_mirror);
+                if !queued.is_empty() {
+                    let current = self.composer.read(cx).value().to_string();
+                    let text = model::merge_queued_text(&current, &queued);
+                    self.composer
+                        .update(cx, |state, cx| state.set_value(text, window, cx));
+                    self.say(format!(
+                        "Put {} queued message(s) back in the editor",
+                        queued.len()
+                    ));
+                }
                 self.steering.clear();
                 self.follow_up.clear();
                 self.status.pending = 0;
@@ -397,8 +558,11 @@ impl PiApp {
                 }
             }
             "new_session" | "switch_session" | "fork" | "clone" => {
+                self.switching = false;
                 if !model::b(&data, "cancelled") {
                     self.conv.clear();
+                    self.entries.clear();
+                    self.tree.clear();
                     // The compaction note belongs to the session we just left.
                     self.compaction_note = None;
                     self.sync_scroller(cx);
@@ -459,6 +623,26 @@ impl PiApp {
     ) {
         let method = model::s(value, "method");
         let id = model::s(value, "id");
+        if matches!(method.as_str(), "select" | "confirm" | "input" | "editor") {
+            // Remember the request so an answer can be sent at most once, and
+            // arm pi's own timeout: when it fires pi resolves the dialog with
+            // the default value and forgets the id.
+            self.ext_requests.track(id.clone(), method.clone());
+            self.open_ext_dialog = Some(id.clone());
+            let timeout = model::u(value, "timeout");
+            if timeout > 0 {
+                let timer_id = id.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(timeout))
+                        .await;
+                    let _ = this.update_in(cx, |app, window, cx| {
+                        app.expire_extension_ui(&timer_id, window, cx);
+                    });
+                })
+                .detach();
+            }
+        }
         match method.as_str() {
             "notify" => {
                 let prefix = match model::s(value, "notifyType").as_str() {
@@ -541,23 +725,28 @@ impl PiApp {
                     .unwrap_or_default();
                 let title = model::s(value, "title");
                 let request_id = id.clone();
+                let me = self.me.clone();
                 window.open_dialog(cx, move |dialog, _window, _cx| {
                     let rows: Vec<Button> = options
                         .iter()
                         .map(|option| {
                             let chosen = option.clone();
                             let request_id = request_id.clone();
+                            let me = me.clone();
                             Button::new(format!("ext-select-{}-{}", request_id, option))
                                 .ghost()
                                 .small()
                                 .w_full()
                                 .label(option.clone())
                                 .on_click(move |_, window, cx| {
-                                    rpc::client(cx).send(json!({
+                                    let payload = json!({
                                         "type": "extension_ui_response",
-                                        "id": request_id,
+                                        "id": request_id.clone(),
                                         "value": chosen,
-                                    }));
+                                    });
+                                    let _ = me.update(cx, |app, cx| {
+                                        app.respond_extension_ui(&request_id, payload, cx);
+                                    });
                                     window.close_dialog(cx);
                                 })
                         })
@@ -567,8 +756,11 @@ impl PiApp {
                         .w(px(480.))
                         .on_cancel({
                             let request_id = request_id.clone();
+                            let me = me.clone();
                             move |_, _, cx| {
-                                cancel_extension_ui(cx, &request_id);
+                                let _ = me.update(cx, |app, cx| {
+                                    app.cancel_extension_ui(&request_id, cx);
+                                });
                                 true
                             }
                         })
@@ -585,15 +777,20 @@ impl PiApp {
                 let title = model::s(value, "title");
                 let message = model::s(value, "message");
                 let request_id = id.clone();
+                let me = self.me.clone();
                 window.open_dialog(cx, move |dialog, _window, _cx| {
                     let request_id = request_id.clone();
+                    let me = me.clone();
                     dialog
                         .title(title.clone())
                         .w(px(460.))
                         .on_cancel({
                             let request_id = request_id.clone();
+                            let me = me.clone();
                             move |_, _, cx| {
-                                cancel_extension_ui(cx, &request_id);
+                                let _ = me.update(cx, |app, cx| {
+                                    app.cancel_extension_ui(&request_id, cx);
+                                });
                                 true
                             }
                         })
@@ -609,13 +806,23 @@ impl PiApp {
                                         Button::new("ext-confirm-ok")
                                             .primary()
                                             .label("Confirm")
-                                            .on_click(move |_, window, cx| {
-                                                rpc::client(cx).send(json!({
-                                                    "type": "extension_ui_response",
-                                                    "id": request_id,
-                                                    "confirmed": true,
-                                                }));
-                                                window.close_dialog(cx);
+                                            .on_click({
+                                                let me = me.clone();
+                                                move |_, window, cx| {
+                                                    let payload = json!({
+                                                        "type": "extension_ui_response",
+                                                        "id": request_id.clone(),
+                                                        "confirmed": true,
+                                                    });
+                                                    let _ = me.update(cx, |app, cx| {
+                                                        app.respond_extension_ui(
+                                                            &request_id,
+                                                            payload,
+                                                            cx,
+                                                        );
+                                                    });
+                                                    window.close_dialog(cx);
+                                                }
                                             }),
                                     ),
                                 ),
@@ -631,11 +838,13 @@ impl PiApp {
                 let input = self.ext_input.clone();
                 input.update(cx, |state, cx| state.set_value(prefill, window, cx));
                 let request_id = id.clone();
+                let me = self.me.clone();
                 let first_focus = Cell::new(true);
                 window.open_dialog(cx, move |dialog, window, cx| {
                     let field = input.clone();
                     let submit = input.clone();
                     let request_id = request_id.clone();
+                    let me = me.clone();
                     if first_focus.replace(false) {
                         field.update(cx, |state, cx| state.focus(window, cx));
                     }
@@ -644,8 +853,11 @@ impl PiApp {
                         .w(px(if is_editor { 620. } else { 480. }))
                         .on_cancel({
                             let request_id = request_id.clone();
+                            let me = me.clone();
                             move |_, _, cx| {
-                                cancel_extension_ui(cx, &request_id);
+                                let _ = me.update(cx, |app, cx| {
+                                    app.cancel_extension_ui(&request_id, cx);
+                                });
                                 true
                             }
                         })
@@ -672,11 +884,18 @@ impl PiApp {
                                             .on_click(move |_, window, cx| {
                                                 let value =
                                                     submit.read(cx).value().trim().to_string();
-                                                rpc::client(cx).send(json!({
+                                                let payload = json!({
                                                     "type": "extension_ui_response",
-                                                    "id": request_id,
+                                                    "id": request_id.clone(),
                                                     "value": value,
-                                                }));
+                                                });
+                                                let _ = me.update(cx, |app, cx| {
+                                                    app.respond_extension_ui(
+                                                        &request_id,
+                                                        payload,
+                                                        cx,
+                                                    );
+                                                });
                                                 window.close_dialog(cx);
                                             }),
                                     ),

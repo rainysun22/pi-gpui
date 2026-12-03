@@ -82,6 +82,28 @@ pub(crate) struct EntryInfo {
     pub depth: usize,
 }
 
+/// One session-log entry as the inspector shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EntryRow {
+    pub id: String,
+    pub kind: String,
+    pub preview: String,
+}
+
+/// Keep the entry list in step with `entry_appended` without a reload.
+///
+/// Returns `true` when the row is new; an existing row is updated in place so
+/// the list order stays the session's order.
+pub fn upsert_entry(rows: &mut Vec<EntryRow>, row: EntryRow) -> bool {
+    if let Some(existing) = rows.iter_mut().find(|existing| existing.id == row.id) {
+        existing.kind = row.kind;
+        existing.preview = row.preview;
+        return false;
+    }
+    rows.push(row);
+    true
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ForkPoint {
     pub entry_id: String,

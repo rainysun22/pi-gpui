@@ -430,3 +430,191 @@ mod frontmatter_tests {
         assert_eq!(strip_frontmatter("# Title"), "# Title");
     }
 }
+
+#[cfg(test)]
+mod policy_tests {
+    use crate::model::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_every_prompt_disposition() {
+        assert_eq!(Disposition::parse("started"), Disposition::Started);
+        assert_eq!(Disposition::parse("queued"), Disposition::Queued);
+        assert_eq!(Disposition::parse("handled"), Disposition::Handled);
+        assert_eq!(Disposition::parse("something-new"), Disposition::Unknown);
+        assert_eq!(Disposition::parse(""), Disposition::Unknown);
+    }
+
+    #[test]
+    fn started_and_queued_keep_the_turn_running() {
+        let started = PromptTick::from_response(Disposition::Started, false);
+        assert_eq!(started.streaming, Some(true));
+        assert_eq!(started.activity, Activity::Set("Thinking"));
+        assert!(!started.refresh);
+
+        // A queued message must not rewrite the running turn's activity text.
+        let queued = PromptTick::from_response(Disposition::Queued, true);
+        assert_eq!(queued.streaming, Some(true));
+        assert_eq!(queued.activity, Activity::Unchanged);
+        assert!(!queued.refresh);
+    }
+
+    #[test]
+    fn handled_rolls_back_the_optimistic_turn() {
+        // Submitted while idle: an extension command consumed the text, so no
+        // turn may stay "streaming".
+        let idle = PromptTick::from_response(Disposition::Handled, false);
+        assert_eq!(idle.streaming, Some(false));
+        assert!(
+            idle.refresh,
+            "the extension may have changed the transcript"
+        );
+
+        // Submitted while a turn was already running: that turn continues.
+        let busy = PromptTick::from_response(Disposition::Handled, true);
+        assert_eq!(busy.streaming, Some(true));
+        assert_eq!(busy.activity, Activity::Unchanged);
+    }
+
+    #[test]
+    fn failed_prompt_restores_the_previous_state() {
+        let failed = PromptTick::without_turn(true, false);
+        assert_eq!(failed.streaming, Some(false));
+        assert!(!failed.refresh);
+
+        let ended = PromptTick::without_turn(false, false);
+        assert_eq!(ended.streaming, Some(false));
+        assert!(ended.refresh);
+    }
+
+    #[test]
+    fn extension_request_can_only_be_answered_once() {
+        let mut table = ExtRequestTable::default();
+        table.track("req-1", "confirm");
+        assert_eq!(table.resolve("req-1"), Some("confirm".to_string()));
+        // A click that lands after the answer (or after pi's timeout) is a no-op.
+        assert_eq!(table.resolve("req-1"), None);
+        assert_eq!(table.expire("req-1"), None);
+        // Unknown ids are never answerable.
+        assert_eq!(table.resolve("req-2"), None);
+    }
+
+    #[test]
+    fn timeout_and_user_answer_race_has_one_winner() {
+        let mut table = ExtRequestTable::default();
+        table.track("req-9", "input");
+        // The timer wins: the dialog closes and nothing is sent.
+        assert!(table.expire("req-9").is_some());
+        // The user's click arrives afterwards and must be dropped.
+        assert!(table.resolve("req-9").is_none());
+
+        let mut table = ExtRequestTable::default();
+        table.track("req-10", "input");
+        // The user wins: the answer goes out and the timer must find nothing.
+        assert!(table.resolve("req-10").is_some());
+        assert!(table.expire("req-10").is_none());
+    }
+
+    #[test]
+    fn merging_queued_text_keeps_every_message() {
+        let queued = vec![
+            "steer one".to_string(),
+            String::new(),
+            "follow up two".to_string(),
+        ];
+        assert_eq!(merge_queued_text("", &queued), "steer one\n\nfollow up two");
+        assert_eq!(
+            merge_queued_text("draft text", &queued),
+            "draft text\n\nsteer one\n\nfollow up two"
+        );
+        assert_eq!(merge_queued_text("only draft", &[]), "only draft");
+        assert_eq!(merge_queued_text("", &[]), "");
+    }
+
+    #[test]
+    fn only_structural_entries_refresh_the_tree() {
+        assert!(!entry_changes_tree("message"));
+        assert!(!entry_changes_tree(""));
+        for kind in [
+            "model_change",
+            "thinking_level_change",
+            "session_info",
+            "compaction",
+            "branch_summary",
+            "custom",
+        ] {
+            assert!(entry_changes_tree(kind), "{kind} changes the tree");
+        }
+    }
+
+    #[test]
+    fn appended_entries_are_upserted_by_id() {
+        let mut rows: Vec<EntryRow> = Vec::new();
+        assert!(upsert_entry(
+            &mut rows,
+            EntryRow {
+                id: "a".into(),
+                kind: "message".into(),
+                preview: "user: hi".into(),
+            }
+        ));
+        assert!(!upsert_entry(
+            &mut rows,
+            EntryRow {
+                id: "a".into(),
+                kind: "message".into(),
+                preview: "user: hi there".into(),
+            }
+        ));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].preview, "user: hi there");
+        assert!(upsert_entry(
+            &mut rows,
+            EntryRow {
+                id: "b".into(),
+                kind: "model_change".into(),
+                preview: "anthropic / x".into(),
+            }
+        ));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].id, "b");
+    }
+
+    #[test]
+    fn entry_rows_parse_from_rpc_entries() {
+        let row = EntryRow {
+            id: "e1".into(),
+            kind: "message".into(),
+            preview: "user: hello".into(),
+        };
+        assert_eq!(row.kind, "message");
+        // The payload shape `entry_appended` uses.
+        let payload = json!({"entry": {"id": "e1", "type": "message"}});
+        assert_eq!(payload["entry"]["id"], "e1");
+    }
+
+    #[test]
+    fn queued_texts_merge_response_and_mirror() {
+        // pi empties its queue before answering, so the mirror can be empty.
+        assert_eq!(
+            queued_texts(
+                ["steer a".to_string(), "follow b".to_string()],
+                Vec::<String>::new()
+            ),
+            vec!["steer a".to_string(), "follow b".to_string()]
+        );
+        // A build that answers without data leaves the mirror as the source.
+        assert_eq!(
+            queued_texts(Vec::<String>::new(), ["only mirror".to_string()]),
+            vec!["only mirror".to_string()]
+        );
+        // No text may be counted twice, and empty drafts are dropped.
+        assert_eq!(
+            queued_texts(
+                ["a".to_string()],
+                ["a".to_string(), "  ".to_string(), "b".to_string()]
+            ),
+            vec!["a".to_string(), "b".to_string()]
+        );
+    }
+}

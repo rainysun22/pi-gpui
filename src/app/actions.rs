@@ -30,6 +30,7 @@ impl PiApp {
         match action {
             UiAction::Refresh => self.refresh(cx),
             UiAction::NewSession => {
+                self.begin_session_switch();
                 client.request("new_session", json!({}));
             }
             UiAction::Stop => {
@@ -79,6 +80,7 @@ impl PiApp {
                 self.open_fork_dialog(window, cx);
             }
             UiAction::Clone => {
+                self.begin_session_switch();
                 client.request("clone", json!({}));
             }
             UiAction::ExportHtml => {
@@ -138,10 +140,19 @@ impl PiApp {
                 Submit::FollowUp => json!("followUp"),
             };
         }
-        rpc::client(cx).request("prompt", params);
+        let was_streaming = self.status.streaming;
+        let rollback = PromptRollback {
+            text: text.clone(),
+            images: self.pending_images.clone(),
+            was_streaming,
+        };
+        let id = rpc::client(cx).request("prompt", params);
+        self.pending.insert(id, rollback);
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.pending_images.clear();
+        // Optimistic, but every answer path rolls this back: `handled` by an
+        // extension command, a failure, or a turn that just ended.
         self.status.streaming = true;
         self.activity = "Thinking".into();
         self.banner = None;
@@ -215,7 +226,16 @@ impl PiApp {
         .detach();
     }
 
+    /// Called before asking pi for another session, so events that still
+    /// belong to the current one cannot leak into the next view.
+    pub(super) fn begin_session_switch(&mut self) {
+        self.switching = true;
+        self.entries.clear();
+        self.tree.clear();
+    }
+
     pub(super) fn switch_session_to(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.begin_session_switch();
         rpc::client(cx).request("switch_session", json!({ "sessionPath": path }));
         self.activity = "Switching session…".to_string();
         self.banner = None;

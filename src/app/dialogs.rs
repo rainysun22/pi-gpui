@@ -31,7 +31,13 @@ impl PiApp {
         }
         self.status.streaming = true;
         self.activity = "Retrying".into();
-        rpc::client(cx).request("prompt", json!({ "message": text }));
+        let rollback = super::transport::PromptRollback {
+            text: text.clone(),
+            images: Vec::new(),
+            was_streaming: false,
+        };
+        let id = rpc::client(cx).request("prompt", json!({ "message": text }));
+        self.pending.insert(id, rollback);
         cx.notify();
     }
 
@@ -778,6 +784,7 @@ impl PiApp {
                                         if path.is_empty() {
                                             app.banner = Some("Session path is required".into());
                                         } else {
+                                            app.begin_session_switch();
                                             rpc::client(cx).request(
                                                 "switch_session",
                                                 json!({ "sessionPath": path }),
@@ -795,6 +802,7 @@ impl PiApp {
 
     pub(super) fn open_fork_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let points = self.fork_points.clone();
+        let me = self.me.clone();
         window.open_dialog(cx, move |dialog, _window, _cx| {
             let rows: Vec<Button> = points
                 .iter()
@@ -803,6 +811,7 @@ impl PiApp {
                 .map(|point| {
                     let entry = point.entry_id.clone();
                     let label = truncate(&point.text, 90);
+                    let me = me.clone();
                     Button::new(format!("fork-{}", entry))
                         .ghost()
                         .small()
@@ -813,7 +822,10 @@ impl PiApp {
                             label
                         })
                         .on_click(move |_, window, cx| {
-                            rpc::client(cx).request("fork", json!({ "entryId": entry }));
+                            let _ = me.update(cx, |app, cx| {
+                                app.begin_session_switch();
+                                rpc::client(cx).request("fork", json!({ "entryId": entry }));
+                            });
                             window.close_dialog(cx);
                         })
                 })
