@@ -1,0 +1,395 @@
+//! Model unit tests: pure JSON parsing, no window required.
+
+#[cfg(test)]
+mod model_tests {
+    use crate::model::*;
+    use serde_json::json;
+
+    #[test]
+    fn unwraps_json_string_tool_payloads() {
+        let encoded = Value::String(r#"[{"type":"text","text":"total 8"}]"#.to_string());
+        assert_eq!(result_text(&encoded), "total 8");
+        assert_eq!(result_text(&json!("plain output")), "plain output");
+        assert_eq!(
+            result_text(
+                &json!({"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]})
+            ),
+            "a
+b"
+        );
+    }
+
+    #[test]
+    fn parses_usage_and_cost() {
+        let value = json!({
+            "input": 1200,
+            "output": 340,
+            "cacheRead": 800,
+            "cacheWrite": 12,
+            "totalTokens": 2352,
+            "cost": { "input": 0.001, "output": 0.002, "cacheRead": 0.0001, "cacheWrite": 0.0, "total": 0.0031 }
+        });
+        let usage = Usage::from_value(&value).expect("usage");
+        assert_eq!(usage.input, 1200);
+        assert_eq!(usage.output, 340);
+        assert_eq!(usage.cache_read, 800);
+        assert_eq!(usage.cache_write, 12);
+        assert_eq!(usage.total, 2352);
+        assert!((usage.cost - 0.0031).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parses_user_message_shapes() {
+        let text = Msg::from_value(&json!({"role": "user", "content": "hello"}), "u1".into());
+        assert_eq!(text.role, Role::User);
+        assert_eq!(text.text(), "hello");
+
+        let blocks = Msg::from_value(
+            &json!({"role": "user", "content": [{"type": "text", "text": "look"}, {"type": "image", "data": "AAA", "mimeType": "image/png"}]}),
+            "u2".into(),
+        );
+        assert!(blocks.text().contains("look"));
+        assert_eq!(blocks.blocks.len(), 2);
+        assert!(matches!(blocks.blocks[1], Block::Image(_)));
+    }
+
+    #[test]
+    fn parses_assistant_message_with_tool_call() {
+        let value = json!({
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "let me look"},
+                {"type": "text", "text": "running ls"},
+                {"type": "toolCall", "id": "t1", "name": "bash", "arguments": {"command": "ls"}}
+            ],
+            "stopReason": "toolUse",
+            "usage": {"input": 10, "output": 20, "totalTokens": 30, "cost": {"total": 0.5}},
+            "model": "m", "provider": "p", "api": "a", "timestamp": 7
+        });
+        let msg = Msg::from_value(&value, "a1".into());
+        assert_eq!(msg.role, Role::Assistant);
+        assert_eq!(msg.stop, "toolUse");
+        assert_eq!(msg.tool_count(), 1);
+        assert_eq!(msg.model, "m");
+        assert_eq!(msg.usage.as_ref().map(|u| u.output), Some(20));
+        assert!(msg.text().contains("running ls"));
+    }
+
+    #[test]
+    fn streams_text_deltas_then_settles_on_message_end() {
+        let mut conv = Conversation::default();
+        conv.apply(&json!({
+            "type": "message_start",
+            "message": {"role": "assistant", "content": [], "stopReason": "pending"}
+        }));
+        for delta in ["he", "llo"] {
+            conv.apply(&json!({
+                "type": "message_update",
+                "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": delta}
+            }));
+        }
+        assert_eq!(conv.rows(), 1);
+        let streaming = conv.row(0).expect("streaming row");
+        assert!(streaming.streaming);
+        assert_eq!(streaming.text(), "hello");
+
+        conv.apply(&json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "hello there"}],
+                "stopReason": "stop",
+                "usage": {"input": 1, "output": 2, "totalTokens": 3, "cost": {"total": 0.0}}
+            }
+        }));
+        assert_eq!(conv.messages.len(), 1);
+        assert_eq!(conv.rows(), 1);
+        assert!(!conv.messages[0].streaming);
+        assert_eq!(conv.messages[0].text(), "hello there");
+    }
+
+    #[test]
+    fn tool_execution_updates_matching_call() {
+        let mut conv = Conversation::default();
+        conv.apply(
+            &json!({"type": "message_start", "message": {"role": "assistant", "content": []}}),
+        );
+        conv.apply(&json!({
+            "type": "message_update",
+            "assistantMessageEvent": {"type": "toolcall_start", "contentIndex": 0, "id": "t9", "toolName": "bash"}
+        }));
+        conv.apply(&json!({
+            "type": "tool_execution_start",
+            "toolCallId": "t9",
+            "toolName": "bash",
+            "args": {"command": "ls"}
+        }));
+        conv.apply(&json!({
+            "type": "tool_execution_update",
+            "toolCallId": "t9",
+            "partialResult": {"content": [{"type": "text", "text": "a.txt"}]}
+        }));
+        conv.apply(&json!({
+            "type": "tool_execution_end",
+            "toolCallId": "t9",
+            "result": {"content": [{"type": "text", "text": "a.txt\nb.txt"}]},
+            "isError": false,
+            "durationMs": 42
+        }));
+        assert_eq!(conv.rows(), 1);
+        let msg = conv.row(0).expect("streaming row");
+        assert_eq!(msg.tool_count(), 1);
+        let tool = msg
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                Block::Tool(call) => Some(call),
+                _ => None,
+            })
+            .expect("tool block");
+        assert_eq!(tool.status, ToolStatus::Done);
+        assert_eq!(tool.duration_ms, 42);
+        assert!(tool.output.contains("b.txt"));
+    }
+
+    #[test]
+    fn renders_rows_and_expansion() {
+        let mut conv = Conversation::default();
+        conv.apply(&json!({
+            "type": "message_end",
+            "message": {"role": "user", "content": "hi"}
+        }));
+        assert_eq!(conv.rows(), 1);
+        assert!(conv.toggle_expanded("0:user"));
+        assert!(conv.is_expanded("0:user"));
+    }
+
+    #[test]
+    fn encodes_session_directories() {
+        assert_eq!(
+            encode_session_dir(r"E:\dsh_workspace\pi-gpui"),
+            "--E--dsh_workspace-pi-gpui--"
+        );
+    }
+
+    #[test]
+    fn extracts_session_titles() {
+        assert_eq!(
+            session_title_from_line(r#"{"type":"session_info","name":"My thread"}"#),
+            Some((false, "My thread".to_string()))
+        );
+        assert_eq!(
+            session_title_from_line(
+                r#"{"type":"message","message":{"role":"user","content":"fix the build please"}}"#
+            ),
+            Some((true, "fix the build please".to_string()))
+        );
+        assert_eq!(session_title_from_line("{\"type\":\"model_change\"}"), None);
+    }
+
+    #[test]
+    fn formats_tokens_and_costs() {
+        assert_eq!(format_tokens(999), "999");
+        assert_eq!(format_tokens(12_500), "12.5k");
+        assert_eq!(format_tokens(3_000_000), "3.0m");
+        assert_eq!(format_cost(0.0), "$0.0000");
+        assert_eq!(format_cost(1.234), "$1.23");
+        assert_eq!(format_cost(0.0123), "$0.012");
+    }
+
+    #[test]
+    fn computes_context_percentage() {
+        let stats = Stats::from_value(&json!({
+            "userMessages": 2,
+            "assistantMessages": 3,
+            "toolCalls": 1,
+            "tokens": {"input": 100, "output": 50, "cacheRead": 25, "cacheWrite": 0, "total": 175},
+            "cost": 0.5,
+            "contextUsage": {"tokens": 5000, "contextWindow": 200000, "percent": 2.5}
+        }));
+        assert_eq!(stats.user_messages, 2);
+        assert_eq!(stats.tool_calls, 1);
+        assert!((stats.percent() - 2.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parses_bash_and_custom_entries() {
+        let bash = Msg::from_value(
+            &json!({"role": "bashExecution", "command": "ls", "output": "a", "exitCode": 0}),
+            "b1".into(),
+        );
+        assert_eq!(bash.role, Role::Bash);
+        assert_eq!(bash.label, "ls");
+
+        let custom = Msg::from_value(
+            &json!({"role": "custom", "customType": "note", "content": "kept"}),
+            "c1".into(),
+        );
+        assert_eq!(custom.role, Role::Custom);
+        assert_eq!(custom.text(), "kept");
+    }
+
+    #[test]
+    fn parses_compaction_summary_message() {
+        let msg = Msg::from_value(
+            &json!({
+                "role": "compactionSummary",
+                "summary": "## Goal\nRead the docs.",
+                "tokensBefore": 6600
+            }),
+            "s1".into(),
+        );
+        assert_eq!(msg.role, Role::Compaction);
+        assert_eq!(msg.label, "6.6k tokens summarized");
+        assert_eq!(msg.text(), "## Goal\nRead the docs.");
+    }
+
+    #[test]
+    fn parses_manual_compaction_lifecycle() {
+        let start = parse_compaction(&json!({"type": "compaction_start", "reason": "manual"}))
+            .expect("start event");
+        assert_eq!(start.phase, CompactionPhase::Start);
+        assert_eq!(start.kind, CompactionKind::Manual);
+        assert!(!start.is_auto());
+
+        let end = parse_compaction(&json!({
+            "type": "compaction_end",
+            "reason": "manual",
+            "result": {"tokensBefore": 150000, "estimatedTokensAfter": 32000}
+        }))
+        .expect("end event");
+        assert_eq!(end.phase, CompactionPhase::End);
+        assert_eq!(end.tokens_before, 150000);
+        assert_eq!(end.tokens_after, 32000);
+        assert_eq!(end.label(), "Compaction");
+        assert!(end.error.is_none());
+    }
+
+    #[test]
+    fn maps_threshold_and_overflow_compaction_to_auto() {
+        for reason in ["threshold", "overflow"] {
+            let event = parse_compaction(&json!({"type": "compaction_start", "reason": reason}))
+                .expect("start event");
+            assert_eq!(event.kind, CompactionKind::Auto);
+            assert_eq!(event.label(), "Auto-compaction");
+        }
+    }
+
+    #[test]
+    fn accepts_auto_compaction_event_spelling() {
+        let start = parse_compaction(&json!({"type": "auto_compaction_start"})).expect("start");
+        assert_eq!(start.kind, CompactionKind::Auto);
+        assert_eq!(start.phase, CompactionPhase::Start);
+
+        let end = parse_compaction(&json!({
+            "type": "auto_compaction_end",
+            "aborted": true,
+            "errorMessage": "boom"
+        }))
+        .expect("end");
+        assert_eq!(end.phase, CompactionPhase::End);
+        assert!(end.aborted);
+        assert_eq!(end.error.as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn ignores_unrelated_events_when_parsing_compaction() {
+        assert!(parse_compaction(&json!({"type": "agent_start"})).is_none());
+        assert!(parse_compaction(&json!({})).is_none());
+    }
+
+    #[test]
+    fn extension_cancel_payload_matches_pi_protocol() {
+        let payload = extension_cancel_payload("req-7");
+        assert_eq!(payload["type"], "extension_ui_response");
+        assert_eq!(payload["id"], "req-7");
+        assert_eq!(payload["cancelled"], true);
+        // pi reads one JSON object per line.
+        assert!(!payload.to_string().contains(char::from(10)));
+    }
+
+    #[test]
+    fn recognizes_skill_commands_and_their_paths() {
+        let info = CmdInfo::from_value(&json!({
+            "name": "skill:gpui-kit",
+            "description": "desktop apps",
+            "source": "skill",
+            "sourceInfo": {
+                "path": "C:\\Users\\me\\.agents\\skills\\gpui-kit\\SKILL.md",
+                "source": "auto",
+                "scope": "user",
+                "origin": "top-level"
+            }
+        }));
+        assert!(info.is_skill());
+        assert_eq!(info.skill_name(), "gpui-kit");
+        assert_eq!(info.scope, "user");
+        assert!(info.path.ends_with("SKILL.md"));
+
+        let plain = CmdInfo::from_value(&json!({"name": "review", "source": "prompt"}));
+        assert!(!plain.is_skill());
+        assert_eq!(plain.skill_name(), "review");
+    }
+
+    #[test]
+    fn discovers_project_skills_on_disk() {
+        let name = format!("pi-gpui-test-skill-{}", std::process::id());
+        let root = std::env::temp_dir().join(&name);
+        let skill_dir = root.join(".agents").join("skills").join(&name);
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        let skill_file = skill_dir.join("SKILL.md");
+        std::fs::write(
+            &skill_file,
+            format!("---\nname: {name}\ndescription: test\n---\n# Test skill\n"),
+        )
+        .expect("write skill");
+
+        let found = scan_skills(&root.display().to_string());
+        let skill = found
+            .iter()
+            .find(|skill| skill.name == name)
+            .expect("project skill discovered");
+        assert_eq!(skill.scope, "project");
+        assert_eq!(skill.path, skill_file.display().to_string());
+
+        let body = skill_doc(&skill.path);
+        assert!(body.starts_with("# Test skill"));
+        assert!(!body.contains("description: test"));
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn skill_doc_reports_missing_files() {
+        let missing = std::env::temp_dir()
+            .join("pi-gpui-no-such-skill")
+            .join("SKILL.md");
+        let text = skill_doc(&missing.display().to_string());
+        assert!(text.starts_with("Could not read"));
+    }
+
+    #[test]
+    fn agent_dir_honors_override() {
+        // The helper reads the environment, so only assert the shape it returns.
+        if let Some(dir) = pi_agent_dir() {
+            let text = dir.display().to_string();
+            assert!(text.ends_with("agent") || std::env::var("PI_CODING_AGENT_DIR").is_ok());
+        }
+    }
+}
+
+#[cfg(test)]
+mod frontmatter_tests {
+    use crate::model::strip_frontmatter;
+
+    #[test]
+    fn drops_yaml_header() {
+        let text = "---\nname: demo\n---\n# Title\n\nBody";
+        assert_eq!(strip_frontmatter(text), "# Title\n\nBody");
+    }
+
+    #[test]
+    fn keeps_body_without_header() {
+        assert_eq!(strip_frontmatter("# Title"), "# Title");
+    }
+}

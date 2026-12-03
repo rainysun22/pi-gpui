@@ -1,0 +1,686 @@
+//! RPC plumbing for the view: event pump, response/event routing and the
+//! extension-UI negotiator. No rendering happens here.
+
+use super::util::*;
+use super::*;
+
+impl PiApp {
+    // ------------------------------------------------------------ transport
+
+    /// Pump a client's event stream into this view until it closes.
+    pub(super) fn attach_events(
+        &mut self,
+        mut events: futures::channel::mpsc::UnboundedReceiver<ClientEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = events.next().await {
+                let _ = this.update_in(cx, |app, window, cx| app.handle_event(event, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = self.client.launch().clone().with_cwd(self.cwd.clone());
+        match PiClient::spawn_with(options) {
+            Ok((client, events)) => {
+                self.client = client.clone();
+                cx.set_global(ClientGlobal(client));
+                self.disconnected = false;
+                self.banner = None;
+                self.attach_events(events, window, cx);
+                self.say("Reconnected to pi");
+                self.refresh(cx);
+            }
+            Err(error) => {
+                self.fail_banner(format!(
+                    "Could not start pi ({}): {error}",
+                    self.client.program()
+                ));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Escape: stop the run (and drop anything queued), or clear the banner.
+    pub(super) fn interrupt(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.status.streaming {
+            let client = rpc::client(cx);
+            client.request("clear_queue", json!({}));
+            client.request("abort", json!({}));
+            self.say("Stopping");
+        } else if self.banner.is_some() {
+            self.banner = None;
+        }
+        cx.notify();
+    }
+
+    /// Attach the clipboard image (Windows) as a pending attachment.
+    pub(super) fn paste_image(&mut self, cx: &mut Context<Self>) {
+        match read_clipboard_png() {
+            Some(bytes) if !bytes.is_empty() => {
+                self.pending_images.push((
+                    "clipboard.png".to_string(),
+                    "image/png".to_string(),
+                    rpc::base64(&bytes),
+                ));
+                self.say("Image attached from clipboard");
+            }
+            _ => self.warn_banner("No image found on the clipboard"),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        let client = rpc::client(cx);
+        client.request("get_state", json!({}));
+        client.request("get_messages", json!({}));
+        client.request("get_session_stats", json!({}));
+        client.request("get_available_models", json!({}));
+        client.request("get_commands", json!({}));
+        client.request("get_available_thinking_levels", json!({}));
+        client.request("get_tree", json!({}));
+        self.refresh_sessions(cx);
+    }
+
+    pub(super) fn handle_event(
+        &mut self,
+        event: ClientEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = window;
+        match event {
+            ClientEvent::Line(line) => {
+                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    self.protocol_warning(&line, cx);
+                    return;
+                };
+                match model::s(&value, "type").as_str() {
+                    "response" => self.handle_response(&value, cx),
+                    "agent_start" => {
+                        self.status.streaming = true;
+                        self.banner = None;
+                        self.activity = "Thinking".into();
+                    }
+                    "agent_settled" => {
+                        self.status.streaming = false;
+                        self.activity.clear();
+                        self.refresh(cx);
+                    }
+                    "queue_update" => {
+                        self.steering = string_list(&value, "steering");
+                        self.follow_up = string_list(&value, "followUp");
+                        self.status.pending = (self.steering.len() + self.follow_up.len()) as u64;
+                    }
+                    "session_info_changed" => {
+                        self.status.session_name = model::s(&value, "name");
+                    }
+                    "thinking_level_changed" => {
+                        self.status.thinking_level = model::s(&value, "level");
+                    }
+                    // pi reports `compaction_start`/`compaction_end` with a
+                    // `manual|threshold|overflow` reason; `auto_compaction_*` is
+                    // the same lifecycle when a build spells it that way.
+                    "compaction_start"
+                    | "compaction_end"
+                    | "auto_compaction_start"
+                    | "auto_compaction_end" => self.handle_compaction(&value, cx),
+                    "auto_retry_start" => {
+                        self.activity = format!(
+                            "Retrying {}/{} in {}s",
+                            model::u(&value, "attempt"),
+                            model::u(&value, "maxAttempts"),
+                            model::u(&value, "delayMs") / 1000
+                        );
+                    }
+                    "auto_retry_end" => {
+                        self.activity.clear();
+                        if !model::b(&value, "success") {
+                            self.banner = model::os(&value, "finalError")
+                                .map(|error| format!("Retry failed: {error}"));
+                        }
+                    }
+                    "summarization_retry_scheduled" => {
+                        self.activity = format!(
+                            "Summarization retry {}/{}",
+                            model::u(&value, "attempt"),
+                            model::u(&value, "maxAttempts")
+                        );
+                    }
+                    "summarization_retry_finished" => self.activity.clear(),
+                    "extension_error" => {
+                        self.fail_banner(format!(
+                            "Extension error ({}): {}",
+                            model::s(&value, "extensionPath"),
+                            model::s(&value, "error")
+                        ));
+                    }
+                    "extension_ui_request" => self.handle_extension_ui(&value, window, cx),
+                    "bash_execution_update" => {
+                        let id = model::s(&value, "id");
+                        let delta = model::s(&value, "delta");
+                        if let Some(record) = self.bash_log.iter_mut().find(|r| r.id == id) {
+                            record.output.push_str(&delta);
+                        }
+                    }
+                    "error" => self.banner = Some(model::s(&value, "message")),
+                    "message_start"
+                    | "message_update"
+                    | "message_end"
+                    | "turn_start"
+                    | "turn_end"
+                    | "agent_end"
+                    | "entry_appended"
+                    | "tool_execution_start"
+                    | "tool_execution_update"
+                    | "tool_execution_end" => {
+                        self.conv.apply(&value);
+                    }
+                    _ => {}
+                }
+                self.sync_scroller(cx);
+                cx.notify();
+            }
+            ClientEvent::Stderr(line) => {
+                let lower = line.to_lowercase();
+                if lower.contains("error") || lower.contains("warn") {
+                    self.warn_banner(line);
+                }
+            }
+            ClientEvent::Exited(code) => {
+                self.disconnected = true;
+                self.status.streaming = false;
+                self.activity.clear();
+                let never_connected = self.status.session_id.is_empty();
+                let program = self.client.program();
+                self.fail_banner(match (code, never_connected) {
+                    (Some(code), true) => format!(
+                        "pi exited with code {code} before connecting — check the pi CLI path ({program}) or start with --pi <path>"
+                    ),
+                    (Some(code), false) => {
+                        format!("pi exited with code {code} — press Reconnect to restart it")
+                    }
+                    (None, true) => format!(
+                        "pi exited before connecting — check the pi CLI path ({program}) or start with --pi <path>"
+                    ),
+                    (None, false) => "pi exited — press Reconnect to restart it".to_string(),
+                });
+                cx.notify();
+            }
+            // The transport itself failed (pipe closed, write refused, process
+            // untrackable). Make it visible instead of dying in the console.
+            ClientEvent::TransportError(message) => {
+                self.disconnected = !self.client.is_alive();
+                self.status.streaming = false;
+                self.activity.clear();
+                self.fail_banner(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// An unparsable line is worth one warning, not one per frame.
+    pub(super) fn protocol_warning(&mut self, line: &str, cx: &mut Context<Self>) {
+        let preview = truncate(line.trim(), 120);
+        if self.last_bad_line.as_deref() == Some(preview.as_str()) {
+            return;
+        }
+        self.last_bad_line = Some(preview.clone());
+        self.warn_banner(format!("pi sent a line that is not JSON: {preview}"));
+        cx.notify();
+    }
+
+    /// Drive the compaction indicator from either event spelling.
+    pub(super) fn handle_compaction(&mut self, value: &Value, cx: &mut Context<Self>) {
+        let Some(event) = model::parse_compaction(value) else {
+            return;
+        };
+        match event.phase {
+            model::CompactionPhase::Start => {
+                self.status.compacting = true;
+                self.status.auto_compacting = event.is_auto();
+                self.activity = if event.is_auto() {
+                    format!("Auto-compacting ({})…", event.reason)
+                } else {
+                    "Compacting…".to_string()
+                };
+            }
+            model::CompactionPhase::End => {
+                self.status.compacting = false;
+                self.status.auto_compacting = false;
+                self.activity.clear();
+                if event.aborted {
+                    self.compaction_note = Some(format!("{} aborted", event.label()));
+                    self.warn_banner(format!("{} aborted", event.label()));
+                } else if let Some(error) = &event.error {
+                    // pi's errorMessage usually already starts with "Compaction failed:".
+                    let reason = error
+                        .trim()
+                        .trim_start_matches("Compaction failed:")
+                        .trim()
+                        .to_string();
+                    let reason = if reason.is_empty() {
+                        error.trim().to_string()
+                    } else {
+                        reason
+                    };
+                    self.compaction_note = Some(format!("{} failed: {reason}", event.label()));
+                    self.fail_banner(format!("{} failed: {reason}", event.label()));
+                } else {
+                    self.compaction_note = Some(format!(
+                        "{} · {} → {} tokens",
+                        event.label(),
+                        format_tokens(event.tokens_before),
+                        format_tokens(event.tokens_after)
+                    ));
+                    self.refresh(cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn sync_scroller(&mut self, cx: &mut Context<Self>) {
+        let count = self.conv.rows().max(1);
+        if count != self.last_rows {
+            self.last_rows = count;
+            let scroller = self.scroller.clone();
+            scroller.update(cx, |state, cx| {
+                state.reset(count, cx);
+                state.scroll_to_end(cx);
+            });
+        }
+    }
+
+    pub(super) fn handle_response(&mut self, value: &Value, cx: &mut Context<Self>) {
+        let command = model::s(value, "command");
+        if !model::b(value, "success") {
+            let error = model::s(value, "error");
+            self.fail_banner(if error.is_empty() {
+                format!("`{command}` failed")
+            } else {
+                error
+            });
+            cx.notify();
+            return;
+        }
+        let data = value.get("data").cloned().unwrap_or(Value::Null);
+        match command.as_str() {
+            "get_state" => {
+                self.status.apply(&data);
+                if self
+                    .status
+                    .model
+                    .as_ref()
+                    .map(|m| m.reasoning)
+                    .unwrap_or(false)
+                    && self.thinking_levels.is_empty()
+                {
+                    rpc::client(cx).request("get_available_thinking_levels", json!({}));
+                }
+            }
+            "get_messages" => {
+                if let Some(messages) = data.get("messages").and_then(|m| m.as_array()) {
+                    self.conv.load(messages);
+                    self.sync_scroller(cx);
+                    let scroller = self.scroller.clone();
+                    scroller.update(cx, |state, cx| state.scroll_to_end(cx));
+                }
+            }
+            "get_session_stats" => self.stats = Stats::from_value(&data),
+            "get_available_models" => {
+                if let Some(models) = data.get("models").and_then(|m| m.as_array()) {
+                    self.models = models.iter().map(model::ModelInfo::from_value).collect();
+                }
+            }
+            "get_commands" => {
+                if let Some(commands) = data.get("commands").and_then(|m| m.as_array()) {
+                    self.commands = commands.iter().map(CmdInfo::from_value).collect();
+                }
+            }
+            "get_available_thinking_levels" => {
+                if let Some(levels) = data.get("levels").and_then(|m| m.as_array()) {
+                    self.thinking_levels = levels
+                        .iter()
+                        .filter_map(|l| l.as_str().map(|s| s.to_string()))
+                        .collect();
+                }
+            }
+            "set_model" => {
+                let info = model::ModelInfo::from_value(&data);
+                self.status.model = Some(info);
+                self.refresh(cx);
+            }
+            "cycle_model" => {
+                if let Some(info) = data.get("model") {
+                    self.status.model = Some(model::ModelInfo::from_value(info));
+                }
+                if let Some(level) = data.get("thinkingLevel").and_then(|l| l.as_str()) {
+                    self.status.thinking_level = level.to_string();
+                }
+            }
+            "cycle_thinking_level" => {
+                if let Some(level) = data.get("level").and_then(|l| l.as_str()) {
+                    self.status.thinking_level = level.to_string();
+                }
+            }
+            "set_thinking_level" => {
+                if let Some(level) = data.get("level").and_then(|l| l.as_str()) {
+                    self.status.thinking_level = level.to_string();
+                }
+            }
+            "clear_queue" => {
+                self.steering.clear();
+                self.follow_up.clear();
+                self.status.pending = 0;
+            }
+            "get_tree" => {
+                if let Some(tree) = data.get("tree").and_then(|t| t.as_array()) {
+                    let mut entries = Vec::new();
+                    flatten_tree(tree, 0, &mut entries);
+                    self.tree = entries;
+                }
+            }
+            "get_fork_messages" => {
+                if let Some(messages) = data.get("messages").and_then(|m| m.as_array()) {
+                    self.fork_points = messages
+                        .iter()
+                        .map(|m| ForkPoint {
+                            entry_id: model::s(m, "entryId"),
+                            text: model::s(m, "text"),
+                        })
+                        .collect();
+                }
+            }
+            "new_session" | "switch_session" | "fork" | "clone" => {
+                if !model::b(&data, "cancelled") {
+                    self.conv.clear();
+                    // The compaction note belongs to the session we just left.
+                    self.compaction_note = None;
+                    self.sync_scroller(cx);
+                    self.refresh(cx);
+                    self.activity.clear();
+                    self.say("Session switched");
+                }
+            }
+            "set_session_name" => self.status.session_name = model::s(&data, "name"),
+            "bash" => {
+                let id = model::s(value, "id");
+                if let Some(record) = self.bash_log.iter_mut().find(|r| r.id == id) {
+                    record.running = false;
+                    record.exit_code = data.get("exitCode").and_then(|c| c.as_i64());
+                    let output = model::s(&data, "output");
+                    if !output.is_empty() {
+                        record.output = output;
+                    }
+                }
+            }
+            "export_html" => {
+                self.say(format!("Exported to {}", model::s(&data, "path")));
+            }
+            "abort_bash" => {}
+            "get_last_assistant_text" => {
+                let text = model::s(&data, "text");
+                if text.is_empty() {
+                    self.say("No assistant reply yet");
+                } else {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.say("Copied last reply");
+                }
+            }
+            "get_entries" => {
+                if let Some(entries) = data.get("entries").and_then(|e| e.as_array()) {
+                    self.entries = entries.iter().map(entry_row).collect();
+                }
+            }
+            "compact" => {
+                self.activity.clear();
+                self.refresh(cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub(super) fn handle_extension_ui(
+        &mut self,
+        value: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let method = model::s(value, "method");
+        let id = model::s(value, "id");
+        match method.as_str() {
+            "notify" => {
+                let prefix = match model::s(value, "notifyType").as_str() {
+                    "warning" => "Warning: ",
+                    "error" => "Error: ",
+                    _ => "",
+                };
+                let message = format!("{prefix}{}", model::s(value, "message"));
+                if prefix.is_empty() {
+                    self.say(message);
+                } else {
+                    self.warn_banner(message);
+                }
+            }
+            "setStatus" => {
+                let key = model::s(value, "statusKey");
+                let text = model::s(value, "statusText");
+                if text.is_empty() {
+                    self.status_entries.retain(|(k, _)| k != &key);
+                } else if let Some(entry) = self.status_entries.iter_mut().find(|(k, _)| k == &key)
+                {
+                    entry.1 = text;
+                } else {
+                    self.status_entries.push((key, text));
+                }
+            }
+            "setWidget" => {
+                let key = model::s(value, "widgetKey");
+                let placement = model::s(value, "widgetPlacement");
+                let lines: Vec<String> = value
+                    .get("widgetLines")
+                    .and_then(|l| l.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|line| line.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.widgets.retain(|(k, _, _)| k != &key);
+                if !lines.is_empty() {
+                    self.widgets.push((
+                        key,
+                        if placement.is_empty() {
+                            "aboveEditor".to_string()
+                        } else {
+                            placement
+                        },
+                        lines,
+                    ));
+                }
+            }
+            "setTitle" => {
+                let title = model::s(value, "title");
+                if !title.is_empty() {
+                    window.set_window_title(&title);
+                }
+            }
+            "set_editor_text" => {
+                let text = model::s(value, "text");
+                self.composer
+                    .update(cx, |state, cx| state.set_value(text, window, cx));
+            }
+            "select" => {
+                let options: Vec<String> = value
+                    .get("options")
+                    .and_then(|o| o.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| {
+                                item.as_str().map(|s| s.to_string()).or_else(|| {
+                                    item.get("value")
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.to_string())
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let title = model::s(value, "title");
+                let request_id = id.clone();
+                window.open_dialog(cx, move |dialog, _window, _cx| {
+                    let rows: Vec<Button> = options
+                        .iter()
+                        .map(|option| {
+                            let chosen = option.clone();
+                            let request_id = request_id.clone();
+                            Button::new(format!("ext-select-{}-{}", request_id, option))
+                                .ghost()
+                                .small()
+                                .w_full()
+                                .label(option.clone())
+                                .on_click(move |_, window, cx| {
+                                    rpc::client(cx).send(json!({
+                                        "type": "extension_ui_response",
+                                        "id": request_id,
+                                        "value": chosen,
+                                    }));
+                                    window.close_dialog(cx);
+                                })
+                        })
+                        .collect();
+                    dialog
+                        .title(title.clone())
+                        .w(px(480.))
+                        .on_cancel({
+                            let request_id = request_id.clone();
+                            move |_, _, cx| {
+                                cancel_extension_ui(cx, &request_id);
+                                true
+                            }
+                        })
+                        .child(
+                            div()
+                                .id("ext-select-rows")
+                                .max_h(px(400.))
+                                .overflow_y_scroll()
+                                .child(v_flex().gap_1().children(rows)),
+                        )
+                });
+            }
+            "confirm" => {
+                let title = model::s(value, "title");
+                let message = model::s(value, "message");
+                let request_id = id.clone();
+                window.open_dialog(cx, move |dialog, _window, _cx| {
+                    let request_id = request_id.clone();
+                    dialog
+                        .title(title.clone())
+                        .w(px(460.))
+                        .on_cancel({
+                            let request_id = request_id.clone();
+                            move |_, _, cx| {
+                                cancel_extension_ui(cx, &request_id);
+                                true
+                            }
+                        })
+                        .child(div().text_sm().child(message.clone()))
+                        .footer(
+                            DialogFooter::new()
+                                .gap_2()
+                                .child(DialogClose::new().child(
+                                    Button::new("ext-confirm-cancel").outline().label("Cancel"),
+                                ))
+                                .child(
+                                    DialogAction::new().child(
+                                        Button::new("ext-confirm-ok")
+                                            .primary()
+                                            .label("Confirm")
+                                            .on_click(move |_, window, cx| {
+                                                rpc::client(cx).send(json!({
+                                                    "type": "extension_ui_response",
+                                                    "id": request_id,
+                                                    "confirmed": true,
+                                                }));
+                                                window.close_dialog(cx);
+                                            }),
+                                    ),
+                                ),
+                        )
+                });
+            }
+            "input" | "editor" => {
+                let title = model::s(value, "title");
+                let placeholder = model::s(value, "placeholder");
+                let prefill = model::s(value, "prefill");
+                let is_editor = method == "editor";
+                let rows = if is_editor { 10. } else { 2. };
+                let input = self.ext_input.clone();
+                input.update(cx, |state, cx| state.set_value(prefill, window, cx));
+                let request_id = id.clone();
+                let first_focus = Cell::new(true);
+                window.open_dialog(cx, move |dialog, window, cx| {
+                    let field = input.clone();
+                    let submit = input.clone();
+                    let request_id = request_id.clone();
+                    if first_focus.replace(false) {
+                        field.update(cx, |state, cx| state.focus(window, cx));
+                    }
+                    dialog
+                        .title(title.clone())
+                        .w(px(if is_editor { 620. } else { 480. }))
+                        .on_cancel({
+                            let request_id = request_id.clone();
+                            move |_, _, cx| {
+                                cancel_extension_ui(cx, &request_id);
+                                true
+                            }
+                        })
+                        .when(!placeholder.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(placeholder.clone()),
+                            )
+                        })
+                        .child(Textarea::new(&field).h(px(28. * rows)))
+                        .footer(
+                            DialogFooter::new()
+                                .gap_2()
+                                .child(DialogClose::new().child(
+                                    Button::new("ext-input-cancel").outline().label("Cancel"),
+                                ))
+                                .child(
+                                    DialogAction::new().child(
+                                        Button::new("ext-input-ok")
+                                            .primary()
+                                            .label("Submit")
+                                            .on_click(move |_, window, cx| {
+                                                let value =
+                                                    submit.read(cx).value().trim().to_string();
+                                                rpc::client(cx).send(json!({
+                                                    "type": "extension_ui_response",
+                                                    "id": request_id,
+                                                    "value": value,
+                                                }));
+                                                window.close_dialog(cx);
+                                            }),
+                                    ),
+                                ),
+                        )
+                });
+            }
+            _ => {}
+        }
+        self.sync_scroller(cx);
+        cx.notify();
+    }
+}
