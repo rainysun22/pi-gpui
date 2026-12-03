@@ -114,10 +114,13 @@ impl PiApp {
                     })),
             )
             .child(
+                // The bundled icon font has no glyph for the git icons, so a
+                // glyph-only button rendered as an invisible target; a label
+                // keeps it discoverable.
                 Button::new("fork-session")
                     .ghost()
-                    .small()
-                    .icon(IconName::GitFork)
+                    .xsmall()
+                    .label("fork")
                     .tooltip("Fork from a message")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.action(UiAction::Fork, window, cx)

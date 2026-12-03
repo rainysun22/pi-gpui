@@ -94,8 +94,20 @@ impl PiApp {
         cx.notify();
     }
 
-    /// Escape: stop the run (and drop anything queued), or clear the banner.
-    pub(super) fn interrupt(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    /// Escape: dismiss the top overlay, else stop the run (and drop anything
+    /// queued), else clear the banner.
+    pub(super) fn interrupt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Escape is bound in the app context, so a dialog never receives the
+        // keystroke itself — without this branch Escape would abort the run
+        // while a modal is covering the window.
+        if window.has_active_dialog(cx) {
+            if let Some(request) = self.open_ext_dialog.take() {
+                self.cancel_extension_ui(&request, cx);
+            }
+            window.close_dialog(cx);
+            cx.notify();
+            return;
+        }
         if self.status.streaming {
             let client = rpc::client(cx);
             client.request("clear_queue", json!({}));
@@ -633,6 +645,9 @@ impl PiApp {
                 if let Some(name) = model::os(&data, "name") {
                     self.status.session_name = name;
                 }
+                // Sidebar rows are titled from the session files, so a rename
+                // only shows up there after a fresh scan.
+                self.refresh_sessions(cx);
             }
             "bash" => {
                 let id = model::s(value, "id");

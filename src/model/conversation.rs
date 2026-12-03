@@ -249,6 +249,12 @@ impl Conversation {
             "message_end" => {
                 let message = v.get("message").cloned().unwrap_or(Value::Null);
                 let role = s(&message, "role");
+                if role == "system" {
+                    // The system prompt is diagnostics, not conversation; the
+                    // reloaded view (`load`) drops it too, so drop it live as
+                    // well instead of showing a card that vanishes on refresh.
+                    return false;
+                }
                 let id = if role == "assistant" {
                     self.streaming
                         .as_ref()

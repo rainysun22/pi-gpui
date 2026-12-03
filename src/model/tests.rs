@@ -732,3 +732,50 @@ mod p2_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod system_message_tests {
+    use crate::model::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_live_view_skips_the_system_prompt_like_a_reload_does() {
+        let mut conv = Conversation::default();
+        for (kind, payload) in [
+            (
+                "message_end",
+                json!({"message": {"role": "system", "content": "tools: ...", "timestamp": 1}}),
+            ),
+            (
+                "message_end",
+                json!({"message": {"role": "user", "content": "hi", "timestamp": 2}}),
+            ),
+            (
+                "message_end",
+                json!({"message": {"role": "assistant", "content": [{"type": "text", "text": "hello"}], "timestamp": 3}}),
+            ),
+        ] {
+            let event = json!({"type": kind, "message": payload["message"]});
+            conv.apply(&event);
+        }
+
+        assert_eq!(
+            conv.messages.len(),
+            2,
+            "system prompt must not appear in the transcript"
+        );
+        assert_eq!(conv.messages[0].role, Role::User);
+        assert_eq!(conv.messages[1].role, Role::Assistant);
+
+        // A reload through `get_messages` yields the same two rows.
+        let reloaded: Vec<Value> = serde_json::from_value(json!([
+            {"role": "system", "content": "tools: ...", "timestamp": 1},
+            {"role": "user", "content": "hi", "timestamp": 2},
+            {"role": "assistant", "content": [{"type": "text", "text": "hello"}], "timestamp": 3}
+        ]))
+        .unwrap();
+        let mut other = Conversation::default();
+        other.load(&reloaded);
+        assert_eq!(other.messages.len(), conv.messages.len());
+    }
+}

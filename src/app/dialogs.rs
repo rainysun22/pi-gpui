@@ -958,9 +958,14 @@ impl PiApp {
     }
 
     pub(super) fn open_fork_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let points = self.fork_points.clone();
         let me = self.me.clone();
-        window.open_dialog(cx, move |dialog, _window, _cx| {
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            // `get_fork_messages` is answered after the dialog opens, so the
+            // list has to be read per frame instead of captured here.
+            let points = me
+                .upgrade()
+                .map(|app| app.read(cx).fork_points.clone())
+                .unwrap_or_default();
             let rows: Vec<Button> = points
                 .iter()
                 .rev()
@@ -991,7 +996,7 @@ impl PiApp {
                 div()
                     .p_2()
                     .text_sm()
-                    .text_color(_cx.theme().muted_foreground)
+                    .text_color(cx.theme().muted_foreground)
                     .child("No user messages in this session yet.")
                     .into_any_element()
             } else {
