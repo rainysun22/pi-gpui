@@ -194,13 +194,29 @@ impl PiApp {
                         }
                     }
                     "summarization_retry_scheduled" => {
-                        self.activity = format!(
-                            "Summarization retry {}/{}",
-                            model::u(&value, "attempt"),
-                            model::u(&value, "maxAttempts")
+                        let attempt = model::u(&value, "attempt");
+                        let max_attempts = model::u(&value, "maxAttempts");
+                        self.summary_retry = Some((attempt, max_attempts));
+                        let error = model::os(&value, "errorMessage").unwrap_or_default();
+                        self.activity = if error.is_empty() {
+                            format!("Summarization retry {attempt}/{max_attempts}")
+                        } else {
+                            format!("Summarization retry {attempt}/{max_attempts}: {error}")
+                        };
+                    }
+                    "summarization_retry_attempt_start" => {
+                        let (attempt, max_attempts) = self.summary_retry.unwrap_or((0, 0));
+                        self.activity = model::summarization_retry_note(
+                            &model::s(&value, "source"),
+                            &model::s(&value, "reason"),
+                            attempt,
+                            max_attempts,
                         );
                     }
-                    "summarization_retry_finished" => self.activity.clear(),
+                    "summarization_retry_finished" => {
+                        self.activity.clear();
+                        self.summary_retry = None;
+                    }
                     "extension_error" => {
                         self.fail_banner(format!(
                             "Extension error ({}): {}",
@@ -246,15 +262,18 @@ impl PiApp {
                 self.activity.clear();
                 let never_connected = self.status.session_id.is_empty();
                 let program = self.client.program();
+                // A bad --session/--continue also exits here, so name the flags
+                // pi was launched with instead of blaming the CLI path alone.
+                let flags = self.client.launch().args().join(" ");
                 self.fail_banner(match (code, never_connected) {
                     (Some(code), true) => format!(
-                        "pi exited with code {code} before connecting — check the pi CLI path ({program}) or start with --pi <path>"
+                        "pi exited with code {code} before connecting — check the pi CLI path ({program}) and its flags ({flags})"
                     ),
                     (Some(code), false) => {
                         format!("pi exited with code {code} — press Reconnect to restart it")
                     }
                     (None, true) => format!(
-                        "pi exited before connecting — check the pi CLI path ({program}) or start with --pi <path>"
+                        "pi exited before connecting — check the pi CLI path ({program}) and its flags ({flags})"
                     ),
                     (None, false) => "pi exited — press Reconnect to restart it".to_string(),
                 });
@@ -386,10 +405,37 @@ impl PiApp {
         }
         let structural = model::entry_changes_tree(&row.kind);
         model::upsert_entry(&mut self.entries, row);
+        // The appended row is now the newest id we hold, so the next
+        // incremental query resumes right after it.
+        self.entries_cursor = model::entries_cursor(&self.entries);
         if structural {
             rpc::client(cx).request("get_tree", json!({}));
         }
         cx.notify();
+    }
+
+    /// Ask pi for the session log. `full` reloads from the start of the
+    /// session; otherwise the newest id we hold is the `since` cursor, and the
+    /// answer is merged into the rows already shown.
+    pub(super) fn load_entries(&mut self, full: bool, cx: &mut Context<Self>) {
+        let session = self.status.session_file.clone();
+        if self.entries_session != session {
+            // Rows and cursor belong to the session we just left.
+            self.entries.clear();
+            self.entries_cursor = None;
+            self.entries_session = session;
+        }
+        let since = if full {
+            None
+        } else {
+            self.entries_cursor.clone()
+        };
+        let mut params = json!({});
+        if let Some(cursor) = &since {
+            params["since"] = json!(cursor);
+        }
+        self.entries_since = since;
+        rpc::client(cx).request("get_entries", params);
     }
 
     pub(super) fn sync_scroller(&mut self, cx: &mut Context<Self>) {
@@ -433,6 +479,12 @@ impl PiApp {
                 error
             };
             let was_streaming = self.status.streaming;
+            if command == "get_entries" {
+                // Keep the rows already on screen; drop the cursor so the next
+                // load asks for the whole session instead of a stale `since`.
+                self.entries_since = None;
+                self.entries_cursor = None;
+            }
             if let Some(rollback) = rollback {
                 if !rollback.text.is_empty() {
                     message = format!("{message} — the message is back in the editor");
@@ -561,11 +613,17 @@ impl PiApp {
                 if !model::b(&data, "cancelled") {
                     self.conv.clear();
                     self.entries.clear();
+                    self.entries_cursor = None;
+                    self.entries_since = None;
+                    self.entries_session.clear();
                     self.tree.clear();
                     // The compaction note belongs to the session we just left.
                     self.compaction_note = None;
+                    self.summary_retry = None;
                     self.sync_scroller(cx);
                     self.refresh(cx);
+                    // A fresh session starts with its own entry log.
+                    self.load_entries(true, cx);
                     self.activity.clear();
                     self.say("Session switched");
                 }
@@ -588,7 +646,13 @@ impl PiApp {
                 }
             }
             "export_html" => {
-                self.say(format!("Exported to {}", model::s(&data, "path")));
+                let path = model::s(&data, "path");
+                if path.is_empty() {
+                    self.say("Transcript exported");
+                } else {
+                    self.last_export = Some(path.clone());
+                    self.say(format!("Exported to {path}"));
+                }
             }
             "abort_bash" => {}
             "get_last_assistant_text" => {
@@ -601,8 +665,27 @@ impl PiApp {
                 }
             }
             "get_entries" => {
+                // A failed incremental query keeps the rows we have; the
+                // cursor is dropped so the next load is a full one.
                 if let Some(entries) = data.get("entries").and_then(|e| e.as_array()) {
-                    self.entries = entries.iter().map(entry_row).collect();
+                    let rows: Vec<EntryRow> = entries.iter().map(entry_row).collect();
+                    if let Some(cursor) = self.entries_since.take() {
+                        let added = model::merge_entries(&mut self.entries, rows);
+                        self.entries_cursor = model::entries_cursor(&self.entries);
+                        self.say(if added == 0 {
+                            format!("No new session entries since {}", short_id(&cursor))
+                        } else {
+                            format!(
+                                "{added} new session entr{} since {}",
+                                if added == 1 { "y" } else { "ies" },
+                                short_id(&cursor)
+                            )
+                        });
+                    } else {
+                        self.entries = rows;
+                        self.entries_cursor = model::entries_cursor(&self.entries);
+                    }
+                    self.entries_session = self.status.session_file.clone();
                 }
             }
             "compact" => {

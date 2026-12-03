@@ -747,6 +747,163 @@ impl PiApp {
         });
     }
 
+    pub(super) fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let default = model::default_export_path(&self.cwd, &self.status.session_id);
+        let field = self.export_input.clone();
+        field.update(cx, |state, cx| {
+            state.set_value(default.clone(), window, cx);
+            let end = default.chars().count() as u32;
+            state.set_cursor_position(Position::new(0, end), window, cx);
+        });
+        let me = self.me.clone();
+        let first_focus = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first_focus.replace(false) {
+                field.update(cx, |state, cx| state.focus(window, cx));
+            }
+            let path = field.read(cx).value().trim().to_string();
+            let problem = model::export_path_problem(&path);
+            let hint: AnyElement = match &problem {
+                Some(problem) => div()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(problem.clone())
+                    .into_any_element(),
+                None => div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("pi writes this file · {path}"))
+                    .into_any_element(),
+            };
+            let submit_path = path.clone();
+            let submit_me = me.clone();
+            dialog
+                .title("Export transcript")
+                .w(px(560.))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("pi renders the HTML; pi-gpui only picks where it goes."),
+                )
+                .child(Input::new(&field).cleanable(true))
+                .child(hint)
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("export-cancel").outline().label("Cancel")),
+                        )
+                        .child(
+                            DialogAction::new().child(
+                                Button::new("export-run")
+                                    .primary()
+                                    .label("Export")
+                                    .on_click(move |_, window, cx| {
+                                        let target = submit_path.clone();
+                                        let me = submit_me.clone();
+                                        let _ = me.update(cx, |app, cx| {
+                                            if let Some(problem) =
+                                                model::export_path_problem(&target)
+                                            {
+                                                // Keep the dialog open so the path can be fixed.
+                                                app.warn_banner(problem);
+                                                cx.notify();
+                                                return;
+                                            }
+                                            rpc::client(cx).request(
+                                                "export_html",
+                                                json!({ "outputPath": target }),
+                                            );
+                                            app.say("Exporting transcript…");
+                                        });
+                                        window.close_dialog(cx);
+                                    }),
+                            ),
+                        ),
+                )
+        });
+    }
+
+    /// A new session seeded from an existing one: pi receives
+    /// `new_session.parentSession` and does the forking itself.
+    pub(super) fn open_new_session_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut options: Vec<(String, String)> = vec![(String::new(), "Blank session".to_string())];
+        for project in &self.projects {
+            for session in &project.sessions {
+                if session.path.is_empty() {
+                    continue;
+                }
+                if options.iter().any(|(path, _)| path == &session.path) {
+                    continue;
+                }
+                let title = if session.title.is_empty() {
+                    "untitled".to_string()
+                } else {
+                    truncate(&session.title, 52)
+                };
+                options.push((
+                    session.path.clone(),
+                    format!("{} · {}", project.label, title),
+                ));
+            }
+        }
+        let me = self.me.clone();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let rows: Vec<Button> = options
+                .iter()
+                .map(|(path, label)| {
+                    let parent = path.clone();
+                    let me = me.clone();
+                    Button::new(if parent.is_empty() {
+                        "new-blank-session".to_string()
+                    } else {
+                        format!("new-from-{parent}")
+                    })
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .label(label.clone())
+                    .on_click(move |_, window, cx| {
+                        let parent = parent.clone();
+                        let _ = me.update(cx, |app, cx| {
+                            app.begin_session_switch();
+                            let params = if parent.is_empty() {
+                                json!({})
+                            } else {
+                                json!({ "parentSession": parent })
+                            };
+                            rpc::client(cx).request("new_session", params);
+                        });
+                        window.close_dialog(cx);
+                    })
+                })
+                .collect();
+            dialog
+                .title("New session")
+                .w(px(620.))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Continue from an earlier session, or start empty."),
+                )
+                .child(
+                    div()
+                        .id("new-session-rows")
+                        .v_flex()
+                        .gap_1()
+                        .max_h(px(420.))
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
+                .footer(DialogFooter::new().child(
+                    DialogClose::new().child(Button::new("new-cancel").outline().label("Close")),
+                ))
+        });
+    }
+
     pub(super) fn open_switch_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.path_input.clone();
         input.update(cx, |state, cx| state.set_value("", window, cx));

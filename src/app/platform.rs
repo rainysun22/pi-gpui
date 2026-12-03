@@ -1,10 +1,14 @@
-//! Platform glue: clipboard access and image loading for the composer.
+//! Platform glue: clipboard access, image loading, and handing exported
+//! files to the desktop.
 //!
 //! Kept apart from the pure view helpers so the OS-specific code is easy to
 //! audit: Windows shells out to PowerShell for the clipboard, other targets
 //! report "no image" and rely on the path-based attach dialog.
 
 use super::*;
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
 pub(super) fn read_clipboard_png() -> Option<Vec<u8>> {
@@ -47,4 +51,58 @@ pub(super) fn load_image(path: &str) -> Result<(String, String), String> {
         _ => return Err("Unsupported image type (png, jpg, gif, webp)".into()),
     };
     Ok((mime.to_string(), rpc::base64(&bytes)))
+}
+
+/// Hand a file to the desktop's default handler (browser for `.html`).
+pub(super) fn open_path(path: &str) -> Result<(), String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("No file to open".into());
+    }
+    if !std::path::Path::new(path).exists() {
+        return Err(format!("`{path}` no longer exists"));
+    }
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("cmd")
+        .args(["/C", "start", ""])
+        .raw_arg(format!("\"{path}\""))
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open").arg(path).spawn();
+    result
+        .map(|_| ())
+        .map_err(|error| format!("Cannot open `{path}`: {error}"))
+}
+
+/// Show the file in the platform file manager (Explorer selects it).
+pub(super) fn reveal_path(path: &str) -> Result<(), String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("No file to show".into());
+    }
+    if !std::path::Path::new(path).exists() {
+        return Err(format!("`{path}` no longer exists"));
+    }
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("explorer")
+        .raw_arg(format!("/select,\"{path}\""))
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open")
+        .args(["-R", path])
+        .spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open")
+        .arg(
+            std::path::Path::new(path)
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| std::path::PathBuf::from(path)),
+        )
+        .spawn();
+    result
+        .map(|_| ())
+        .map_err(|error| format!("Cannot show `{path}`: {error}"))
 }

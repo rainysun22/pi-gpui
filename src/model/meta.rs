@@ -104,6 +104,93 @@ pub fn upsert_entry(rows: &mut Vec<EntryRow>, row: EntryRow) -> bool {
     true
 }
 
+/// Where pi-gpui proposes to write an exported HTML transcript. pi itself
+/// picks a timestamped name in its own directory; naming the file here keeps
+/// the result next to the project the user is working on.
+pub(crate) fn default_export_path(cwd: &str, session_id: &str) -> String {
+    let stem = if session_id.is_empty() {
+        "pi-session".to_string()
+    } else {
+        format!(
+            "pi-session-{}",
+            session_id.chars().take(8).collect::<String>()
+        )
+    };
+    let dir = cwd.trim_end_matches(['/', '\\']);
+    if dir.is_empty() {
+        return format!("{stem}.html");
+    }
+    // Keep the separator the working directory already uses, so the dialog
+    // shows a consistent path instead of a mixed one.
+    let sep = if dir.contains('\\') && !dir.contains('/') {
+        '\\'
+    } else {
+        '/'
+    };
+    format!("{dir}{sep}{stem}.html")
+}
+
+/// Why `path` cannot be used for an export, if anything is obviously wrong
+/// with it. pi answers `success:false` for real write errors; catching the
+/// mistakes we can see keeps the dialog open instead of spending a round-trip
+/// and losing the typed path.
+pub(crate) fn export_path_problem(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Some("Choose a file to export to".to_string());
+    }
+    if trimmed.ends_with('/') || trimmed.ends_with('\\') {
+        return Some(format!("`{trimmed}` is a folder — add a file name"));
+    }
+    match std::path::Path::new(trimmed).parent() {
+        Some(dir) if !dir.as_os_str().is_empty() && !dir.is_dir() => {
+            Some(format!("`{}` does not exist", dir.display()))
+        }
+        _ => None,
+    }
+}
+
+/// Merge an incremental `get_entries` answer into the rows already on screen:
+/// unknown ids append in pi's order, known ids are refreshed in place.
+pub(crate) fn merge_entries(rows: &mut Vec<EntryRow>, incoming: Vec<EntryRow>) -> usize {
+    let mut added = 0;
+    for row in incoming {
+        if upsert_entry(rows, row) {
+            added += 1;
+        }
+    }
+    added
+}
+
+/// The cursor for the next incremental `get_entries` call: entry ids are
+/// stable and append-only, so the newest row is the position to resume from.
+pub(crate) fn entries_cursor(rows: &[EntryRow]) -> Option<String> {
+    rows.last()
+        .map(|row| row.id.clone())
+        .filter(|id| !id.is_empty())
+}
+
+/// Footer text for a summarization retry, labelled by what pi is summarizing.
+pub(crate) fn summarization_retry_note(
+    source: &str,
+    reason: &str,
+    attempt: u64,
+    max_attempts: u64,
+) -> String {
+    let what = match (source, reason) {
+        ("branchSummary", _) => "Branch summary",
+        ("compaction", "threshold" | "overflow") => "Auto-compaction summary",
+        _ => "Compaction summary",
+    };
+    if max_attempts > 1 && attempt > 0 {
+        format!("{what} retry {attempt}/{max_attempts}")
+    } else if max_attempts > 1 {
+        format!("{what} retry (of {max_attempts})")
+    } else {
+        format!("{what} retry")
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ForkPoint {
     pub entry_id: String,

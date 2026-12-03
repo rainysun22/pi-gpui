@@ -33,6 +33,7 @@ impl PiApp {
                 self.begin_session_switch();
                 client.request("new_session", json!({}));
             }
+            UiAction::NewSessionFrom => self.open_new_session_dialog(window, cx),
             UiAction::Stop => {
                 client.request("abort", json!({}));
             }
@@ -61,8 +62,15 @@ impl PiApp {
                 client.request("get_last_assistant_text", json!({}));
             }
             UiAction::LoadEntries => {
-                client.request("get_entries", json!({}));
-                self.say("Loading session entries…");
+                // With a cursor this is an incremental query (`since`), so a
+                // second click only fetches what pi appended meanwhile.
+                let incremental = self.entries_cursor.is_some();
+                self.load_entries(false, cx);
+                self.say(if incremental {
+                    "Loading new session entries…"
+                } else {
+                    "Loading session entries…"
+                });
             }
             UiAction::PickModel => self.open_model_dialog(window, cx),
             UiAction::PickThinking => self.open_thinking_dialog(window, cx),
@@ -83,9 +91,21 @@ impl PiApp {
                 self.begin_session_switch();
                 client.request("clone", json!({}));
             }
-            UiAction::ExportHtml => {
-                client.request("export_html", json!({}));
-            }
+            UiAction::ExportHtml => self.open_export_dialog(window, cx),
+            UiAction::OpenExportFile => match self.last_export.clone() {
+                Some(path) => match platform::open_path(&path) {
+                    Ok(()) => self.say(format!("Opening {path}")),
+                    Err(error) => self.warn_banner(error),
+                },
+                None => self.warn_banner("Nothing has been exported yet"),
+            },
+            UiAction::RevealExportFile => match self.last_export.clone() {
+                Some(path) => match platform::reveal_path(&path) {
+                    Ok(()) => self.say(format!("Showing {path}")),
+                    Err(error) => self.warn_banner(error),
+                },
+                None => self.warn_banner("Nothing has been exported yet"),
+            },
             UiAction::ToggleTheme => {
                 let dark = cx.theme().mode.is_dark();
                 Theme::change(

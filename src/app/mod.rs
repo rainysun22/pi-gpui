@@ -73,6 +73,8 @@ enum Submit {
 enum UiAction {
     Refresh,
     NewSession,
+    /// New session seeded from an existing one (`new_session.parentSession`).
+    NewSessionFrom,
     Stop,
     ClearQueue,
     PickModel,
@@ -86,6 +88,9 @@ enum UiAction {
     Fork,
     Clone,
     ExportHtml,
+    /// Open or reveal the file the last export wrote.
+    OpenExportFile,
+    RevealExportFile,
     AbortRetry,
     ToggleTheme,
     ToggleSidebar,
@@ -133,6 +138,8 @@ pub struct PiApp {
     bash_input: Entity<TextareaState>,
     compact_input: Entity<TextareaState>,
     ext_input: Entity<TextareaState>,
+    /// Target path for `export_html`, prefilled with the project-relative default.
+    export_input: Entity<InputState>,
     sessions: Vec<model::SessionRef>,
     projects: Vec<model::ProjectSessions>,
     status_entries: Vec<(String, String)>,
@@ -141,6 +148,16 @@ pub struct PiApp {
     last_rows: usize,
     /// Last compaction outcome, shown in the session inspector.
     compaction_note: Option<String>,
+    /// Newest entry id we already have, used as the `since` cursor.
+    entries_cursor: Option<String>,
+    /// Session file the rows above belong to, so a switch starts a fresh list.
+    entries_session: String,
+    /// Set while an incremental `get_entries` answer is outstanding.
+    entries_since: Option<String>,
+    /// File the last successful `export_html` wrote.
+    last_export: Option<String>,
+    /// Attempt counters from `summarization_retry_scheduled`.
+    summary_retry: Option<(u64, u64)>,
     /// Last line that failed to parse, so repeated noise only warns once.
     last_bad_line: Option<String>,
     /// Requests whose response still has to be applied, keyed by `rpc-N`.
@@ -258,6 +275,8 @@ impl PiApp {
         });
 
         let ext_input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
+        let export_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Path to a .html file"));
 
         let mut app = Self {
             client,
@@ -292,6 +311,7 @@ impl PiApp {
             bash_input,
             compact_input,
             ext_input,
+            export_input,
             sessions: Vec::new(),
             projects: Vec::new(),
             status_entries: Vec::new(),
@@ -299,6 +319,11 @@ impl PiApp {
             disconnected: launch_error.is_some(),
             last_rows: 1,
             compaction_note: None,
+            entries_cursor: None,
+            entries_session: String::new(),
+            entries_since: None,
+            last_export: None,
+            summary_retry: None,
             last_bad_line: None,
             pending: HashMap::new(),
             ext_requests: model::ExtRequestTable::default(),

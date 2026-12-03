@@ -340,13 +340,15 @@ impl PiApp {
                                     })),
                             )
                             .child(
-                                Button::new("new-session")
+                                // A distinct id: two elements sharing one ElementId
+                                // silently drop the second one's click handler.
+                                Button::new("new-session-from")
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::Plus)
-                                    .tooltip("New session")
+                                    .tooltip("New session from an earlier one…")
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.action(UiAction::NewSession, window, cx)
+                                        this.action(UiAction::NewSessionFrom, window, cx)
                                     })),
                             ),
                     ),
@@ -819,11 +821,41 @@ impl PiApp {
                     .outline()
                     .w_full()
                     .icon(IconName::Download)
-                    .label("Export HTML")
+                    .label("Export HTML…")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.action(UiAction::ExportHtml, window, cx)
                     })),
             )
+            .when_some(self.last_export.clone(), |this, path| {
+                this.child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("export-open")
+                                .xsmall()
+                                .ghost()
+                                .flex_1()
+                                .icon(IconName::FileText)
+                                .label("Open")
+                                .tooltip(format!("Open {path}"))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.action(UiAction::OpenExportFile, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("export-reveal")
+                                .xsmall()
+                                .ghost()
+                                .flex_1()
+                                .icon(IconName::FolderOpen)
+                                .label("Locate")
+                                .tooltip("Show in the file manager")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.action(UiAction::RevealExportFile, window, cx)
+                                })),
+                        ),
+                )
+            })
             .child(
                 Button::new("clone-session")
                     .small()

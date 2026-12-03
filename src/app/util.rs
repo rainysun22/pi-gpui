@@ -17,6 +17,11 @@ pub(super) fn string_list(value: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// First few characters of a session-entry id, for notes and cursors.
+pub(super) fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
 pub(super) fn truncate(text: &str, max: usize) -> String {
     let text = text.trim();
     if text.chars().count() <= max {

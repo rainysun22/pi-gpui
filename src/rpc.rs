@@ -41,6 +41,10 @@ pub struct LaunchOptions {
     /// Pass `--approve`: skip pi's project-resource trust prompt. Off unless the
     /// user asked for it; it is unrelated to per-tool approval inside a session.
     pub approve_project: bool,
+    /// `--continue`: resume the newest session stored for `cwd`.
+    pub continue_latest: bool,
+    /// `--session <path|id>`: open that session instead of starting empty.
+    pub session: Option<String>,
     pub extra_args: Vec<String>,
 }
 
@@ -56,8 +60,28 @@ impl LaunchOptions {
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(|| "pi".to_string()),
             approve_project: config.approve_project || env_flag(APPROVE_ENV),
+            continue_latest: config.continue_latest,
+            session: config.session.clone(),
             extra_args: Vec::new(),
         }
+    }
+
+    /// The pi arguments (`--mode rpc` first), shared by both platform command
+    /// builders so Windows and Unix can never drift apart.
+    pub fn args(&self) -> Vec<String> {
+        let mut args = vec!["--mode".to_string(), "rpc".to_string()];
+        args.extend(self.extra_args.iter().cloned());
+        if self.continue_latest {
+            args.push("--continue".to_string());
+        }
+        if let Some(session) = &self.session {
+            args.push("--session".to_string());
+            args.push(session.clone());
+        }
+        if self.approve_project {
+            args.push("--approve".to_string());
+        }
+        args
     }
 
     pub fn with_cwd(mut self, cwd: impl Into<String>) -> Self {
@@ -67,11 +91,8 @@ impl LaunchOptions {
 
     /// The command line handed to the child, for error messages and diagnostics.
     pub fn describe(&self) -> String {
-        let mut parts = vec![self.program.clone(), "--mode".into(), "rpc".into()];
-        parts.extend(self.extra_args.iter().cloned());
-        if self.approve_project {
-            parts.push("--approve".into());
-        }
+        let mut parts = vec![self.program.clone()];
+        parts.extend(self.args());
         parts.join(" ")
     }
 }
@@ -81,6 +102,8 @@ impl LaunchOptions {
 pub struct LaunchConfig {
     pub program: Option<String>,
     pub approve_project: bool,
+    pub continue_latest: bool,
+    pub session: Option<String>,
 }
 
 static LAUNCH_CONFIG: OnceLock<LaunchConfig> = OnceLock::new();
@@ -325,6 +348,9 @@ impl PiClient {
 
     /// Write one protocol line and flush it. The error string is user-facing.
     fn write_line(&self, line: &str) -> Result<(), String> {
+        // Requests are traced too, so a live session can be compared against
+        // what pi actually received (`PI_GPUI_LOG` names the file).
+        trace_line(&format!(">> {line}"));
         let mut guard = self
             .stdin
             .lock()
@@ -409,33 +435,58 @@ fn build_command(options: &LaunchOptions) -> Command {
     use std::os::windows::process::CommandExt;
     let mut command = Command::new("cmd");
     let mut tail = String::from("/C ");
-    if options.program.contains(' ') {
-        tail.push('"');
-        tail.push_str(&options.program);
-        tail.push('"');
-    } else {
-        tail.push_str(&options.program);
-    }
-    tail.push_str(" --mode rpc");
-    for arg in &options.extra_args {
+    tail.push_str(&quote_for_cmd(&options.program));
+    for arg in options.args() {
         tail.push(' ');
-        tail.push_str(arg);
-    }
-    if options.approve_project {
-        tail.push_str(" --approve");
+        tail.push_str(&quote_for_cmd(&arg));
     }
     command.raw_arg(tail);
     command
 }
 
+/// `cmd` splits on spaces unless the argument is quoted; quotes inside a path
+/// are doubled (`""`), which is how `cmd` escapes them.
+#[cfg(windows)]
+fn quote_for_cmd(arg: &str) -> String {
+    if arg.chars().any(|c| c == ' ' || c == '\t') {
+        format!("\"{}\"", arg.replace('"', "\"\""))
+    } else {
+        arg.to_string()
+    }
+}
+
 #[cfg(not(windows))]
 fn build_command(options: &LaunchOptions) -> Command {
     let mut command = Command::new(&options.program);
-    command.args(["--mode", "rpc"]).args(&options.extra_args);
-    if options.approve_project {
-        command.arg("--approve");
-    }
+    command.args(options.args());
     command
+}
+
+/// Reject session flags pi cannot honour in RPC mode.
+///
+/// `--resume` opens pi's interactive session picker, which draws a TUI on
+/// stderr and never answers RPC commands (verified against pi 1.7.0), so it is
+/// reported instead of being passed through.
+pub fn validate_session_flags(
+    continue_latest: bool,
+    resume: bool,
+    session: Option<&str>,
+) -> Result<(), String> {
+    if resume {
+        return Err(
+            "pi --resume opens the interactive session picker, which RPC mode cannot drive; use --session <path|id> instead"
+                .to_string(),
+        );
+    }
+    if let Some(session) = session
+        && session.trim().is_empty()
+    {
+        return Err("--session needs a session path or id".to_string());
+    }
+    if continue_latest && session.is_some() {
+        return Err("pass only one of --continue and --session".to_string());
+    }
+    Ok(())
 }
 
 /// The home directory, on every platform (GUI apps on macOS often have no
@@ -650,5 +701,61 @@ mod issued_tests {
         // Never-issued ids (and ids from a previous client) are not claimable.
         assert_eq!(client.take_issued("rpc-999"), None);
         assert_eq!(client.take_issued(""), None);
+    }
+}
+
+#[cfg(test)]
+mod session_flag_tests {
+    use super::*;
+
+    fn options(continue_latest: bool, session: Option<&str>) -> LaunchOptions {
+        let mut options = LaunchOptions::new(".");
+        options.continue_latest = continue_latest;
+        options.session = session.map(|value| value.to_string());
+        options
+    }
+
+    #[test]
+    fn args_carry_the_session_flags_in_pi_order() {
+        assert_eq!(
+            options(true, None).args(),
+            vec!["--mode", "rpc", "--continue"]
+        );
+        assert_eq!(
+            options(false, Some("/tmp/s.jsonl")).args(),
+            vec!["--mode", "rpc", "--session", "/tmp/s.jsonl"]
+        );
+        assert_eq!(
+            options(true, None).args(),
+            vec!["--mode", "rpc", "--continue"],
+            "--approve must not be added implicitly"
+        );
+        let mut approving = options(false, Some("01a2"));
+        approving.approve_project = true;
+        assert_eq!(
+            approving.args(),
+            vec!["--mode", "rpc", "--session", "01a2", "--approve"]
+        );
+    }
+
+    #[test]
+    fn resume_is_rejected_because_rpc_cannot_drive_the_picker() {
+        let error = validate_session_flags(false, true, None).unwrap_err();
+        assert!(error.contains("--session"), "{error}");
+    }
+
+    #[test]
+    fn only_one_session_selector_is_accepted() {
+        assert!(validate_session_flags(true, false, Some("x")).is_err());
+        assert!(validate_session_flags(false, false, Some("  ")).is_err());
+        assert!(validate_session_flags(false, false, None).is_ok());
+        assert!(validate_session_flags(true, false, None).is_ok());
+        assert!(validate_session_flags(false, false, Some("/tmp/a.jsonl")).is_ok());
+    }
+
+    #[test]
+    fn describe_mentions_the_session_flags() {
+        let text = options(true, None).describe();
+        assert!(text.contains("--continue"), "{text}");
     }
 }

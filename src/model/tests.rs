@@ -644,3 +644,91 @@ mod policy_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod p2_tests {
+    use crate::model::*;
+
+    fn row(id: &str, kind: &str) -> EntryRow {
+        EntryRow {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            preview: String::new(),
+        }
+    }
+
+    fn ids(rows: &[EntryRow]) -> Vec<&str> {
+        rows.iter().map(|row| row.id.as_str()).collect()
+    }
+
+    #[test]
+    fn default_export_path_keeps_the_file_next_to_the_project() {
+        assert_eq!(
+            default_export_path("E:/work/proj", "01a23c82-3ebb-7376"),
+            "E:/work/proj/pi-session-01a23c82.html"
+        );
+        assert_eq!(
+            default_export_path("E:/work/proj/", ""),
+            "E:/work/proj/pi-session.html"
+        );
+        assert_eq!(default_export_path("", "abc"), "pi-session-abc.html");
+        // A Windows working directory keeps its own separator.
+        assert_eq!(
+            default_export_path("C:\\tmp\\probe", "01a23c82-3ebb"),
+            "C:\\tmp\\probe\\pi-session-01a23c82.html"
+        );
+    }
+
+    #[test]
+    fn export_path_problems_name_the_obvious_mistakes() {
+        assert!(export_path_problem("   ").is_some());
+        assert!(export_path_problem("/tmp/").is_some());
+        assert!(export_path_problem("E:/definitely/missing/dir/out.html").is_some());
+        assert!(export_path_problem(r"C:\tmp\out.html").is_none());
+    }
+
+    #[test]
+    fn merge_entries_appends_new_ids_and_updates_known_ones() {
+        let mut rows = vec![row("a", "message"), row("b", "message")];
+        let added = merge_entries(
+            &mut rows,
+            vec![row("b", "model_change"), row("c", "message")],
+        );
+        assert_eq!(added, 1);
+        assert_eq!(ids(&rows), vec!["a", "b", "c"]);
+        assert_eq!(rows[1].kind, "model_change");
+        // A second identical response must not duplicate anything.
+        assert_eq!(merge_entries(&mut rows, vec![row("c", "message")]), 0);
+        assert_eq!(ids(&rows), vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn entries_cursor_is_the_last_real_id() {
+        assert_eq!(entries_cursor(&[]), None);
+        assert_eq!(entries_cursor(&[row("", "message")]), None);
+        assert_eq!(
+            entries_cursor(&[row("a", "message"), row("b", "message")]),
+            Some("b".to_string())
+        );
+    }
+
+    #[test]
+    fn summarization_retry_note_names_the_summary_kind() {
+        assert_eq!(
+            summarization_retry_note("compaction", "threshold", 2, 3),
+            "Auto-compaction summary retry 2/3"
+        );
+        assert_eq!(
+            summarization_retry_note("compaction", "manual", 1, 3),
+            "Compaction summary retry 1/3"
+        );
+        assert_eq!(
+            summarization_retry_note("branchSummary", "", 0, 0),
+            "Branch summary retry"
+        );
+        assert_eq!(
+            summarization_retry_note("compaction", "overflow", 0, 3),
+            "Auto-compaction summary retry (of 3)"
+        );
+    }
+}

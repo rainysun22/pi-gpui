@@ -95,7 +95,13 @@ here — no Linux/macOS host or cross toolchain is available in this environment
 ```bash
 pi-gpui --pi /opt/homebrew/bin/pi     # explicit CLI path
 pi-gpui --approve-project             # trust project resources (.pi, .agents/skills)
+pi-gpui --continue                    # continue the latest session for this directory
+pi-gpui --session <path|id>           # open one session by path or id
 ```
+
+`--resume` is rejected with an explanation: pi opens its interactive session picker for
+it, which an RPC client cannot drive — use `--session` instead. The session flags are
+kept when the app reconnects to a restarted pi.
 
 `--pi` also accepts `--pi=<path>` and can be replaced by `PI_GPUI_PI_BIN`. The project
 trust flag is **off by default** — pi's own trust policy decides — and it can also be
@@ -107,6 +113,12 @@ Skills are listed from pi's `get_commands` response (`source: "skill"`, with the
 connected the browser falls back to scanning `~/.pi/agent/skills`, `~/.agents/skills`,
 `<project>/.pi/skills` and `<project>/.agents/skills` (walking up to the repo root),
 honouring `PI_CODING_AGENT_DIR`.
+
+### Exporting
+
+`Export HTML…` opens a small path dialog (default: `pi-session-<id>.html` in the
+working directory), validates the folder before sending, and lets pi render and write
+the file. Afterwards the inspector offers `Open` and `Locate` for the exported file.
 
 ## Layout
 
