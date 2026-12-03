@@ -23,6 +23,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::path::PathBuf;
 
 use crate::model::{
@@ -574,6 +575,7 @@ impl PiApp {
                         format_tokens(event.tokens_before),
                         format_tokens(event.tokens_after)
                     ));
+                    self.refresh(cx);
                 }
             }
         }
@@ -917,10 +919,14 @@ impl PiApp {
                 let input = self.ext_input.clone();
                 input.update(cx, |state, cx| state.set_value(prefill, window, cx));
                 let request_id = id.clone();
-                window.open_dialog(cx, move |dialog, _window, cx| {
+                let first_focus = Cell::new(true);
+                window.open_dialog(cx, move |dialog, window, cx| {
                     let field = input.clone();
                     let submit = input.clone();
                     let request_id = request_id.clone();
+                    if first_focus.replace(false) {
+                        field.update(cx, |state, cx| state.focus(window, cx));
+                    }
                     dialog
                         .title(title.clone())
                         .w(px(if is_editor { 620. } else { 480. }))
@@ -1725,9 +1731,13 @@ impl PiApp {
     fn open_compact_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.compact_input.clone();
         input.update(cx, |state, cx| state.set_value("", window, cx));
-        window.open_dialog(cx, move |dialog, _window, cx| {
+        let first_focus = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
             let field = input.clone();
             let run = input.clone();
+            if first_focus.replace(false) {
+                field.update(cx, |state, cx| state.focus(window, cx));
+            }
             dialog
                 .title("Compact session")
                 .w(px(520.))
@@ -1766,10 +1776,14 @@ impl PiApp {
     fn open_bash_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.bash_input.clone();
         input.update(cx, |state, cx| state.set_value("", window, cx));
-        window.open_dialog(cx, move |dialog, _window, cx| {
+        let first_focus = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
             let field = input.clone();
             let run = input.clone();
             let run_hidden = input.clone();
+            if first_focus.replace(false) {
+                field.update(cx, |state, cx| state.focus(window, cx));
+            }
             dialog
                 .title("Run shell command")
                 .w(px(560.))
@@ -1821,10 +1835,14 @@ impl PiApp {
         let input = self.path_input.clone();
         input.update(cx, |state, cx| state.set_value("", window, cx));
         let me = self.me.clone();
-        window.open_dialog(cx, move |dialog, _window, cx| {
+        let first_focus = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
             let field = input.clone();
             let add = input.clone();
             let me = me.clone();
+            if first_focus.replace(false) {
+                field.update(cx, |state, cx| state.focus(window, cx));
+            }
             dialog
                 .title("Attach image")
                 .w(px(520.))
@@ -1873,10 +1891,14 @@ impl PiApp {
         let input = self.name_input.clone();
         input.update(cx, |state, cx| state.set_value(current.clone(), window, cx));
         let me = self.me.clone();
-        window.open_dialog(cx, move |dialog, _window, _cx| {
+        let first_focus = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
             let field = input.clone();
             let save = input.clone();
             let me = me.clone();
+            if first_focus.replace(false) {
+                field.update(cx, |state, cx| state.focus(window, cx));
+            }
             dialog
                 .title("Rename session")
                 .w(px(460.))
@@ -1917,10 +1939,14 @@ impl PiApp {
         let input = self.path_input.clone();
         input.update(cx, |state, cx| state.set_value("", window, cx));
         let me = self.me.clone();
-        window.open_dialog(cx, move |dialog, _window, cx| {
+        let first_focus = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
             let field = input.clone();
             let open = input.clone();
             let me = me.clone();
+            if first_focus.replace(false) {
+                field.update(cx, |state, cx| state.focus(window, cx));
+            }
             dialog
                 .title("Switch session")
                 .w(px(560.))
@@ -2016,6 +2042,9 @@ impl PiApp {
         let Some(msg) = self.conv.row(ix) else {
             return div().into_any_element();
         };
+        if msg.role == Role::Compaction {
+            return self.compaction_view(msg, &theme, cx);
+        }
         let user = msg.role == Role::User;
         let mut body = v_flex().w_full().gap_2().min_w_0();
         for (bi, block) in msg.blocks.iter().enumerate() {
@@ -2162,6 +2191,95 @@ impl PiApp {
                 .child(body)
                 .into_any_element()
         }
+    }
+
+    fn compaction_view(&self, msg: &model::Msg, theme: &Theme, _cx: &App) -> AnyElement {
+        let key = format!("compact:{}", msg.id);
+        let toggle_key = key.clone();
+        let expanded = self.conv.is_expanded(&key);
+        let me = self.me.clone();
+        let text = msg
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                Block::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let headline = text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .unwrap_or("Previous turns were summarized to free context.");
+        let mut header = h_flex().gap_2().items_center().px_3().py_2();
+        header = header
+            .child(
+                Icon::new(IconName::Layers)
+                    .xsmall()
+                    .text_color(theme.warning),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(theme.foreground)
+                    .truncate()
+                    .child(if expanded {
+                        "Session compacted".to_string()
+                    } else {
+                        format!("Session compacted · {}", truncate(headline, 90))
+                    }),
+            );
+        if !msg.label.is_empty() {
+            header = header.child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(msg.label.clone()),
+            );
+        }
+        header = header.child(
+            Button::new(format!("compact-toggle-{}", msg.id))
+                .ghost()
+                .xsmall()
+                .icon(if expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .tooltip(if expanded {
+                    "Hide summary"
+                } else {
+                    "Show summary"
+                })
+                .on_click(move |_, _, cx| {
+                    let key = toggle_key.clone();
+                    let _ = me.update(cx, |app, cx| {
+                        app.conv.toggle_expanded(&key);
+                        cx.notify();
+                    });
+                }),
+        );
+        let mut card = v_flex()
+            .w_full()
+            .min_w_0()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.warning.opacity(0.45))
+            .bg(theme.warning.opacity(0.07))
+            .child(header);
+        if expanded {
+            card = card.child(
+                div().px_3().pb_3().child(
+                    TextView::markdown(format!("md-{key}"), text)
+                        .selectable(true)
+                        .text_xs(),
+                ),
+            );
+        }
+        card.into_any_element()
     }
 
     fn thinking_view(&self, key: &str, text: &str, theme: &Theme, cx: &App) -> AnyElement {

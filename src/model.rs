@@ -183,23 +183,45 @@ fn parse_block(v: &Value) -> Option<Block> {
     }
 }
 
+/// Join the text parts of a content block array.
+fn parts_text(parts: &[Value]) -> Option<String> {
+    let parts: Vec<String> = parts
+        .iter()
+        .filter_map(|c| match s(c, "type").as_str() {
+            "text" => Some(s(c, "text")),
+            "image" => Some(format!("[image {}]", s(c, "mimeType"))),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n"))
+    }
+}
+
 /// Extract human readable text from a tool result payload.
 pub fn result_text(v: &Value) -> String {
     if let Some(text) = v.as_str() {
+        // pi stores some tool payloads as JSON encoded inside a string; unwrap
+        // one level so cards show the text instead of the serialized array.
+        let trimmed = text.trim_start();
+        if (trimmed.starts_with('[') || trimmed.starts_with('{'))
+            && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
+        {
+            return result_text(&parsed);
+        }
         return text.to_string();
     }
-    if let Some(arr) = v.get("content").and_then(|c| c.as_array()) {
-        let parts: Vec<String> = arr
-            .iter()
-            .filter_map(|c| match s(c, "type").as_str() {
-                "text" => Some(s(c, "text")),
-                "image" => Some(format!("[image {}]", s(c, "mimeType"))),
-                _ => None,
-            })
-            .collect();
-        if !parts.is_empty() {
-            return parts.join("\n");
-        }
+    if let Some(text) = v.as_array().and_then(|p| parts_text(p)) {
+        return text;
+    }
+    if let Some(text) = v
+        .get("content")
+        .and_then(|c| c.as_array())
+        .and_then(|p| parts_text(p))
+    {
+        return text;
     }
     if let Some(text) = v.get("output").and_then(|c| c.as_str()) {
         return text.to_string();
@@ -219,6 +241,7 @@ pub enum Role {
     System,
     ToolResult,
     Bash,
+    Compaction,
     Custom,
 }
 
@@ -230,6 +253,7 @@ impl Role {
             Role::System => "System",
             Role::ToolResult => "Tool result",
             Role::Bash => "Bash",
+            Role::Compaction => "Session compacted",
             Role::Custom => "Custom",
         }
     }
@@ -258,6 +282,7 @@ impl Msg {
             "system" => Role::System,
             "toolResult" => Role::ToolResult,
             "bashExecution" => Role::Bash,
+            "compactionSummary" => Role::Compaction,
             _ => Role::Custom,
         };
         let mut blocks = Vec::new();
@@ -288,6 +313,18 @@ impl Msg {
             Role::Bash => {
                 label = s(v, "command");
                 blocks.push(Block::Text(s(v, "output")));
+            }
+            Role::Compaction => {
+                let before = v.get("tokensBefore").and_then(|t| t.as_u64());
+                if let Some(before) = before {
+                    label = format!("{} tokens summarized", format_tokens(before));
+                }
+                let summary = if s(v, "summary").is_empty() {
+                    result_text(&v.get("content").cloned().unwrap_or(Value::Null))
+                } else {
+                    s(v, "summary")
+                };
+                blocks.push(Block::Text(summary));
             }
             Role::Custom => {
                 let text = if let Some(t) = v.get("content") {
@@ -1466,6 +1503,20 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn unwraps_json_string_tool_payloads() {
+        let encoded = Value::String(r#"[{"type":"text","text":"total 8"}]"#.to_string());
+        assert_eq!(result_text(&encoded), "total 8");
+        assert_eq!(result_text(&json!("plain output")), "plain output");
+        assert_eq!(
+            result_text(
+                &json!({"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]})
+            ),
+            "a
+b"
+        );
+    }
+
+    #[test]
     fn parses_usage_and_cost() {
         let value = json!({
             "input": 1200,
@@ -1673,6 +1724,21 @@ mod tests {
         );
         assert_eq!(custom.role, Role::Custom);
         assert_eq!(custom.text(), "kept");
+    }
+
+    #[test]
+    fn parses_compaction_summary_message() {
+        let msg = Msg::from_value(
+            &json!({
+                "role": "compactionSummary",
+                "summary": "## Goal\nRead the docs.",
+                "tokensBefore": 6600
+            }),
+            "s1".into(),
+        );
+        assert_eq!(msg.role, Role::Compaction);
+        assert_eq!(msg.label, "6.6k tokens summarized");
+        assert_eq!(msg.text(), "## Goal\nRead the docs.");
     }
 
     #[test]

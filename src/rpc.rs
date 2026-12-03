@@ -174,6 +174,7 @@ impl PiClient {
                 for line in BufReader::new(stdout).lines() {
                     match line {
                         Ok(line) => {
+                            trace_line(&line);
                             if tx.unbounded_send(ClientEvent::Line(line)).is_err() {
                                 return;
                             }
@@ -363,6 +364,24 @@ fn missing_program_hint(program: &str) -> Option<String> {
         None
     } else {
         Some(format!("{program} was not found"))
+    }
+}
+
+/// Opt-in raw protocol trace (`PI_GPUI_LOG=<path>`), used to verify event
+/// sequences against pi's RPC documentation without changing the UI.
+fn trace_line(line: &str) {
+    let Ok(path) = std::env::var("PI_GPUI_LOG") else {
+        return;
+    };
+    if path.trim().is_empty() {
+        return;
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{line}");
     }
 }
 
