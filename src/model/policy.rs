@@ -32,15 +32,6 @@ impl Disposition {
             _ => Self::Unknown,
         }
     }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Started => "started",
-            Self::Queued => "queued",
-            Self::Handled => "handled",
-            Self::Unknown => "unknown",
-        }
-    }
 }
 
 /// What the footer should say after a response.
@@ -188,4 +179,14 @@ pub fn queued_texts(
         }
     }
     texts
+}
+
+/// Banner text for responses that arrived after this client stopped waiting.
+/// Repeated arrivals are counted rather than replacing each other.
+pub fn late_response_note(count: usize, latest: &str) -> String {
+    if count <= 1 {
+        format!("Ignored a response pi-gpui is no longer waiting for ({latest})")
+    } else {
+        format!("Ignored {count} responses pi-gpui is no longer waiting for (latest: {latest})")
+    }
 }

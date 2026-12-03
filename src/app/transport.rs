@@ -350,25 +350,24 @@ impl PiApp {
         self.apply_prompt_tick(tick, cx);
         if disposition == model::Disposition::Unknown {
             // pi answered without a disposition: keep whatever the events said.
-            self.note_late_response(
-                &format!(
-                    "prompt response without a disposition ({})",
-                    disposition.as_str()
-                ),
-                cx,
+            self.warn_banner(
+                "pi answered the prompt without a disposition — keeping the current state",
             );
+            cx.notify();
         }
     }
 
-    /// One note per distinct late/duplicated response, not one per frame.
+    /// One note per distinct late/duplicated response. Repeats of the same id
+    /// are dropped, and further ids are counted instead of overwriting each
+    /// other in the single banner slot.
     pub(super) fn note_late_response(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.last_late_response.as_deref() == Some(id) {
             return;
         }
+        self.late_responses += 1;
         self.last_late_response = Some(id.to_string());
-        self.warn_banner(format!(
-            "Ignored a response pi-gpui is no longer waiting for ({id})"
-        ));
+        let note = model::late_response_note(self.late_responses, id);
+        self.warn_banner(note);
         cx.notify();
     }
 

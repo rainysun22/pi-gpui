@@ -488,6 +488,20 @@ mod policy_tests {
     }
 
     #[test]
+    fn unknown_disposition_keeps_the_current_state() {
+        // A build that answers without `disposition` must neither start nor
+        // stop a turn on its own; it only re-reads the transcript.
+        let idle = PromptTick::from_response(Disposition::Unknown, false);
+        assert_eq!(idle.streaming, None);
+        assert_eq!(idle.activity, Activity::Unchanged);
+        assert!(idle.refresh);
+
+        let busy = PromptTick::from_response(Disposition::Unknown, true);
+        assert_eq!(busy.streaming, None);
+        assert!(busy.refresh);
+    }
+
+    #[test]
     fn extension_request_can_only_be_answered_once() {
         let mut table = ExtRequestTable::default();
         table.track("req-1", "confirm");
@@ -615,6 +629,18 @@ mod policy_tests {
                 ["a".to_string(), "  ".to_string(), "b".to_string()]
             ),
             vec!["a".to_string(), "b".to_string()]
+        );
+    }
+
+    #[test]
+    fn late_response_notes_accumulate_instead_of_overwriting() {
+        assert_eq!(
+            late_response_note(1, "rpc-9"),
+            "Ignored a response pi-gpui is no longer waiting for (rpc-9)"
+        );
+        assert_eq!(
+            late_response_note(3, "rpc-12"),
+            "Ignored 3 responses pi-gpui is no longer waiting for (latest: rpc-12)"
         );
     }
 }

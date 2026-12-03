@@ -154,6 +154,7 @@ pub struct PiApp {
     switching: bool,
     /// Last response that arrived for a request we no longer track.
     last_late_response: Option<String>,
+    late_responses: usize,
     me: WeakEntity<PiApp>,
 }
 
@@ -304,6 +305,7 @@ impl PiApp {
             open_ext_dialog: None,
             switching: false,
             last_late_response: None,
+            late_responses: 0,
             me: cx.entity().downgrade(),
         };
 
