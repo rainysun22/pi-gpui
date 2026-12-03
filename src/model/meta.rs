@@ -174,7 +174,11 @@ impl Status {
         self.compacting = b(v, "isCompacting");
         self.auto_compaction = b(v, "autoCompactionEnabled");
         self.auto_retry = b(v, "autoRetryEnabled");
-        self.session_name = s(v, "sessionName");
+        // `sessionName` is omitted when the session has no name yet; keep the
+        // last known name instead of wiping it on every state refresh.
+        if let Some(name) = os(v, "sessionName") {
+            self.session_name = name;
+        }
         self.session_id = s(v, "sessionId");
         self.session_file = s(v, "sessionFile");
         self.message_count = u(v, "messageCount");

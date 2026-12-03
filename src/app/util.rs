@@ -87,29 +87,6 @@ pub(super) fn entry_label(entry: &Value) -> String {
 }
 
 /// Copy the clipboard image to a temporary PNG and return its bytes.
-#[cfg(target_os = "windows")]
-pub(super) fn read_clipboard_png() -> Option<Vec<u8>> {
-    let path = std::env::temp_dir().join("pi-gpui-clipboard.png");
-    let _ = std::fs::remove_file(&path);
-    let target = path.display().to_string().replace(char::from(92), "/");
-    let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms;         Add-Type -AssemblyName System.Drawing;         $img=[System.Windows.Forms.Clipboard]::GetImage();         if ($img -ne $null) {{ $img.Save('{target}', [System.Drawing.Imaging.ImageFormat]::Png); $img.Dispose(); 'ok' }}"
-    );
-    let output = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script])
-        .output()
-        .ok()?;
-    if !String::from_utf8_lossy(&output.stdout).contains("ok") {
-        return None;
-    }
-    std::fs::read(&path).ok()
-}
-
-#[cfg(not(target_os = "windows"))]
-pub(super) fn read_clipboard_png() -> Option<Vec<u8>> {
-    None
-}
-
 /// Condense one `get_entries` entry into a display row.
 pub(super) fn entry_row(value: &Value) -> EntryRow {
     let kind = model::s(value, "type");
@@ -193,32 +170,4 @@ pub(super) fn dash(value: &str) -> String {
     } else {
         value.to_string()
     }
-}
-
-pub(super) fn load_image(path: &str) -> Result<(String, String), String> {
-    let path = path.trim();
-    if path.is_empty() {
-        return Err("Image path is required".into());
-    }
-    let bytes = std::fs::read(path).map_err(|error| format!("Cannot read image: {error}"))?;
-    let mime = match PathBuf::from(path)
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .as_deref()
-    {
-        Some("png") => "image/png",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        _ => return Err("Unsupported image type (png, jpg, gif, webp)".into()),
-    };
-    Ok((mime.to_string(), rpc::base64(&bytes)))
-}
-
-#[allow(dead_code)]
-pub(super) fn now_millis() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }

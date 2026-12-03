@@ -85,6 +85,11 @@ directly. Requirements:
 - the `pi` CLI on `PATH`, in a well-known install location, or passed explicitly
 - Windows for clipboard image paste (other platforms can still attach images by path)
 
+Platform status: Windows (x86_64-pc-windows-msvc) is the only platform this project
+has been run and verified on. The macOS/Linux branches (direct spawn, `$HOME`-based
+paths, no clipboard helper) compile in the source but have **not** been executed
+here — no Linux/macOS host or cross toolchain is available in this environment.
+
 ### Options
 
 ```bash

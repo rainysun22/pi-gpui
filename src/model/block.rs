@@ -68,7 +68,14 @@ pub(crate) fn parts_text(parts: &[Value]) -> Option<String> {
         .iter()
         .filter_map(|c| match s(c, "type").as_str() {
             "text" => Some(s(c, "text")),
-            "image" => Some(format!("[image {}]", s(c, "mimeType"))),
+            "image" => {
+                let mime = s(c, "mimeType");
+                Some(if mime.is_empty() {
+                    "[image]".to_string()
+                } else {
+                    format!("[image {mime}]")
+                })
+            }
             _ => None,
         })
         .collect();
@@ -90,17 +97,17 @@ pub(crate) fn result_text(v: &Value) -> String {
         {
             return result_text(&parsed);
         }
-        return text.to_string();
+        return text.trim_end().to_string();
     }
     if let Some(text) = v.as_array().and_then(|p| parts_text(p)) {
-        return text;
+        return text.trim_end().to_string();
     }
     if let Some(text) = v
         .get("content")
         .and_then(|c| c.as_array())
         .and_then(|p| parts_text(p))
     {
-        return text;
+        return text.trim_end().to_string();
     }
     if let Some(text) = v.get("output").and_then(|c| c.as_str()) {
         return text.to_string();

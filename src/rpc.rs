@@ -565,6 +565,34 @@ mod tests {
         assert_eq!(resolve_program("/opt/pi"), "/opt/pi");
     }
 
+    /// macOS/Linux spawn `pi` directly instead of going through a shell shim.
+    /// This test only runs on unix targets; the Windows lane cannot execute it.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn unix_command_spawns_the_program_directly() {
+        let options = LaunchOptions {
+            program: "/usr/local/bin/pi".into(),
+            ..LaunchOptions::new(".")
+        };
+        let command = build_command(&options);
+        assert_eq!(command.get_program(), "/usr/local/bin/pi");
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["--mode", "rpc"]);
+
+        let approving = LaunchOptions {
+            approve_project: true,
+            ..options
+        };
+        let args: Vec<String> = build_command(&approving)
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["--mode", "rpc", "--approve"]);
+    }
+
     #[test]
     fn missing_program_hint_only_fires_for_absent_paths() {
         // Bare names are resolved by the shell / PATH, so they are not checked.

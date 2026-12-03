@@ -1,6 +1,7 @@
 //! RPC plumbing for the view: event pump, response/event routing and the
 //! extension-UI negotiator. No rendering happens here.
 
+use super::platform::read_clipboard_png;
 use super::util::*;
 use super::*;
 
@@ -406,7 +407,12 @@ impl PiApp {
                     self.say("Session switched");
                 }
             }
-            "set_session_name" => self.status.session_name = model::s(&data, "name"),
+            // The success payload carries no name, so keep what we just set.
+            "set_session_name" => {
+                if let Some(name) = model::os(&data, "name") {
+                    self.status.session_name = name;
+                }
+            }
             "bash" => {
                 let id = model::s(value, "id");
                 if let Some(record) = self.bash_log.iter_mut().find(|r| r.id == id) {

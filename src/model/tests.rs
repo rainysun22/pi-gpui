@@ -244,6 +244,43 @@ b"
         assert_eq!(msg.text(), "## Goal\nRead the docs.");
     }
 
+    /// Shapes taken from real pi 1.7.0 traffic: 889 `[text]` and 113
+    /// `[image,text]` toolResult bodies in the local session store, plus a
+    /// `{content, structuredContent}` `tool_execution_end` result.
+    #[test]
+    fn parses_real_pi_tool_payload_shapes() {
+        let bash = json!({
+            "content": [{ "type": "text", "text": "/e/dsh_workspace/pi-gpui\ntotal 4\n" }],
+            "structuredContent": { "exitCode": 0 }
+        });
+        assert_eq!(result_text(&bash), "/e/dsh_workspace/pi-gpui\ntotal 4");
+
+        let image_and_text = json!([
+            { "type": "text", "text": "Read image file [image/png]" },
+            { "type": "image", "data": "iVBORw0KGgo=" }
+        ]);
+        assert_eq!(
+            result_text(&image_and_text),
+            "Read image file [image/png]\n[image]"
+        );
+
+        // The same body after pi stringified it on the way through a text field.
+        let stringified = Value::String(image_and_text.to_string());
+        assert_eq!(
+            result_text(&stringified),
+            "Read image file [image/png]\n[image]"
+        );
+
+        // A tool that returns structured JSON as plain text stays readable.
+        let text_json = json!([{ "type": "text", "text": "{\"ok\":true}" }]);
+        assert_eq!(result_text(&text_json), "{\"ok\":true}");
+
+        // Legacy/plain shapes still work.
+        assert_eq!(result_text(&json!("done")), "done");
+        assert_eq!(result_text(&json!({ "output": "out" })), "out");
+        assert!(result_text(&json!({ "error": "boom" })).contains("boom"));
+    }
+
     #[test]
     fn parses_manual_compaction_lifecycle() {
         let start = parse_compaction(&json!({"type": "compaction_start", "reason": "manual"}))

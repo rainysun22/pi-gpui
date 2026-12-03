@@ -1,8 +1,10 @@
 //! Every modal surface: model/thinking pickers, compaction, bash, attachments,
 //! session rename/switch/fork, stats, skills and the runtime/about dialog.
 
+use super::platform::load_image;
 use super::util::*;
 use super::*;
+use gpui_kit::component::input::Position;
 
 impl PiApp {
     // ------------------------------------------------------------ dialogs
@@ -687,7 +689,13 @@ impl PiApp {
     pub(super) fn open_rename_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.status.session_name.clone();
         let input = self.name_input.clone();
-        input.update(cx, |state, cx| state.set_value(current.clone(), window, cx));
+        input.update(cx, |state, cx| {
+            state.set_value(current.clone(), window, cx);
+            // Prefilled text is a starting point for editing, so leave the caret
+            // after the last character instead of at the start of the line.
+            let end = current.chars().count() as u32;
+            state.set_cursor_position(Position::new(0, end), window, cx);
+        });
         let me = self.me.clone();
         let first_focus = Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {

@@ -8,6 +8,7 @@ mod actions;
 mod cards;
 mod dialogs;
 mod panes;
+mod platform;
 mod transport;
 mod util;
 
