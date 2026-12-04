@@ -54,10 +54,10 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 The gear menu shows only what the RPC reports: the active model, thinking level,
 steering/follow-up modes, context usage, session id and file, message count, connection
 state, the number of available models and commands, and a skills browser fed by
-`get_commands` (pick a skill to read the `SKILL.md` pi pointed at). Pi's install version,
-packages and MCP servers are **not** shown: the protocol does not expose them, and the
-client does not read pi's files to invent them. Reconnect and light/dark theme live here
-too.
+`get_commands` (name, scope and the resolved path; the body is not part of the protocol,
+so there is no viewer). Pi's install version, packages and MCP servers are **not** shown:
+the protocol does not expose them, and the client does not read pi's files to invent
+them. Reconnect and light/dark theme live here too.
 
 Session listing is not part of the RPC either, so the sidebar shows the current session
 file and `Switch session…` opens one by path instead of scanning `~/.pi/agent/sessions`.
@@ -117,8 +117,9 @@ a tool-execution approval.
 
 Skills are listed only from pi's `get_commands` response (`source: "skill"`, with the
 exact `SKILL.md` path pi resolved), so the app shows what the agent actually loaded. The
-client scans no skill directories, reads no `settings.json`/`auth.json`/
-`models-store.json`/`mcp.json`, and keeps no second copy of pi's configuration.
+client scans no skill directories, opens no skill files (the RPC has no body command),
+reads no `settings.json`/`auth.json`/`models-store.json`/`mcp.json`, and keeps no second
+copy of pi's configuration.
 
 ### Exporting
 

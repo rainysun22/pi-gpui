@@ -109,37 +109,6 @@ impl PiApp {
         });
     }
 
-    /// Read-only view of a skill body pi pointed at.
-    pub(super) fn open_skill_dialog(
-        &mut self,
-        name: String,
-        path: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let doc = model::skill_doc(&path);
-        let title = format!("{name}  ·  {path}");
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title(title.clone())
-                .w(px(760.))
-                .child(
-                    div()
-                        .id("skill-doc")
-                        .max_h(px(560.))
-                        .overflow_y_scroll()
-                        .child(
-                            TextView::markdown("skill-doc-md", doc.clone())
-                                .selectable(true)
-                                .scrollable(false),
-                        ),
-                )
-                .footer(DialogFooter::new().gap_2().child(
-                    DialogClose::new().child(Button::new("skill-close").label("Close").outline()),
-                ))
-        });
-    }
-
     /// Skills pi reports for this workspace. `get_commands` is the authority:
     /// pi has already applied its discovery rules (project dirs, user dirs,
     /// package skills), so the client neither scans directories nor adds rows
@@ -259,38 +228,21 @@ impl PiApp {
                 );
             }
             for skill in &skills {
-                let name = skill.name.clone();
-                let path = skill.path.clone();
-                let label = if skill.scope.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{name} · {}", skill.scope)
-                };
+                // Everything here came from `get_commands`; the body is not
+                // part of the protocol, so the row only offers what pi sent.
                 rows = rows.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().flex_1().min_w_0().truncate().child(label))
+                    v_flex()
+                        .gap_0()
+                        .child(div().text_sm().child(if skill.scope.is_empty() {
+                            skill.name.clone()
+                        } else {
+                            format!("{} · {}", skill.name, skill.scope)
+                        }))
                         .child(
-                            Button::new(format!("about-skill-{name}"))
-                                .small()
-                                .outline()
-                                .label("View")
-                                .on_click({
-                                    let me = me.clone();
-                                    let name = name.clone();
-                                    let path = path.clone();
-                                    move |_, window, cx| {
-                                        let _ = me.update(cx, |app, cx| {
-                                            app.open_skill_dialog(
-                                                name.clone(),
-                                                path.clone(),
-                                                window,
-                                                cx,
-                                            )
-                                        });
-                                    }
-                                }),
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(skill.path.clone()),
                         ),
                 );
             }

@@ -344,45 +344,6 @@ b"
         assert!(!plain.is_skill());
         assert_eq!(plain.skill_name(), "review");
     }
-
-    #[test]
-    fn renders_a_skill_pi_reported() {
-        let name = format!("pi-gpui-test-skill-{}", std::process::id());
-        let root = std::env::temp_dir().join(&name);
-        std::fs::create_dir_all(&root).expect("create skill dir");
-        let skill_file = root.join("SKILL.md");
-        std::fs::write(
-            &skill_file,
-            format!("---\nname: {name}\ndescription: test\n---\n# Test skill\n"),
-        )
-        .expect("write skill");
-
-        // `path` stands in for the `sourceInfo.path` pi sends with a skill.
-        let body = skill_doc(&skill_file.display().to_string());
-        assert!(body.starts_with("# Test skill"));
-        assert!(!body.contains("description: test"));
-
-        let missing = skill_doc(&root.join("missing").display().to_string());
-        assert!(missing.starts_with("Could not read"));
-
-        std::fs::remove_dir_all(&root).ok();
-    }
-}
-
-#[cfg(test)]
-mod frontmatter_tests {
-    use crate::model::strip_frontmatter;
-
-    #[test]
-    fn drops_yaml_header() {
-        let text = "---\nname: demo\n---\n# Title\n\nBody";
-        assert_eq!(strip_frontmatter(text), "# Title\n\nBody");
-    }
-
-    #[test]
-    fn keeps_body_without_header() {
-        assert_eq!(strip_frontmatter("# Title"), "# Title");
-    }
 }
 
 #[cfg(test)]
