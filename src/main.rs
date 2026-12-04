@@ -1,4 +1,6 @@
 mod app;
+mod bridge;
+mod cli;
 mod model;
 mod rpc;
 

@@ -46,6 +46,10 @@ pub struct LaunchOptions {
     /// `--session <path|id>`: open that session instead of starting empty.
     pub session: Option<String>,
     pub extra_args: Vec<String>,
+    /// `-e <path>` for the pi-gpui bridge extension. Filled in by `spawn_with`
+    /// (see `crate::bridge::launch_args`) so tests and `describe` only show
+    /// what the caller asked for.
+    pub extension_args: Vec<String>,
 }
 
 impl LaunchOptions {
@@ -63,6 +67,7 @@ impl LaunchOptions {
             continue_latest: config.continue_latest,
             session: config.session.clone(),
             extra_args: Vec::new(),
+            extension_args: Vec::new(),
         }
     }
 
@@ -71,6 +76,7 @@ impl LaunchOptions {
     pub fn args(&self) -> Vec<String> {
         let mut args = vec!["--mode".to_string(), "rpc".to_string()];
         args.extend(self.extra_args.iter().cloned());
+        args.extend(self.extension_args.iter().cloned());
         if self.continue_latest {
             args.push("--continue".to_string());
         }
@@ -171,6 +177,9 @@ impl PiClient {
         mut options: LaunchOptions,
     ) -> std::io::Result<(Self, UnboundedReceiver<ClientEvent>)> {
         options.program = resolve_program(&options.program);
+        // The bridge only supplies read-only facts pi has no RPC for; if the
+        // file cannot be written the client still works, just without them.
+        options.extension_args = crate::bridge::launch_args();
         if let Some(missing) = missing_program_hint(&options.program) {
             return Err(std::io::Error::new(std::io::ErrorKind::NotFound, missing));
         }
@@ -182,12 +191,7 @@ impl PiClient {
             .stderr(Stdio::piped())
             .env("NO_COLOR", "1")
             .env("FORCE_COLOR", "0");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
+        hide_window(&mut command);
 
         let mut child = command.spawn().map_err(|error| {
             std::io::Error::new(error.kind(), format!("{} ({})", error, options.describe()))
@@ -426,6 +430,36 @@ fn trace_line(line: &str) {
     {
         let _ = writeln!(file, "{line}");
     }
+}
+
+/// Keep helper processes from flashing a console window on Windows.
+#[cfg(windows)]
+fn hide_window(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_window(_command: &mut Command) {}
+
+/// Run pi once and collect its output: the CLI answers a few questions RPC
+/// does not (`--version`, `mcp list --json`, `auth check --json`).
+pub fn run_once(program: &str, args: &[&str], cwd: &str) -> std::io::Result<std::process::Output> {
+    let options = LaunchOptions {
+        program: program.to_string(),
+        cwd: cwd.to_string(),
+        extra_args: args.iter().map(|arg| arg.to_string()).collect(),
+        ..LaunchOptions::new(cwd)
+    };
+    let mut command = build_command(&options);
+    hide_window(&mut command);
+    command
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .env("NO_COLOR", "1")
+        .env("FORCE_COLOR", "0")
+        .output()
 }
 
 #[cfg(windows)]

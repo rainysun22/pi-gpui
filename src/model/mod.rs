@@ -7,6 +7,8 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 mod block;
+mod bridge;
+mod cli;
 mod compaction;
 mod conversation;
 mod message;
@@ -19,6 +21,8 @@ mod usage;
 mod value;
 
 pub(crate) use block::*;
+pub(crate) use bridge::*;
+pub(crate) use cli::*;
 pub(crate) use compaction::*;
 pub(crate) use conversation::*;
 pub(crate) use message::*;

@@ -189,6 +189,90 @@ impl PiApp {
             )
     }
 
+    /// The session rows the bridge extension reported: the store order (newest
+    /// first, as the extension sorted it), narrowed by the filter box. Clicking
+    /// a row is a `switch_session` by path, which is the only session command
+    /// pi's protocol offers.
+    fn session_list(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.bridge_available() {
+            return div()
+                .id("session-info")
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(
+                    "Session listing comes from a pi extension the client loads with -e; this pi did not report it.",
+                )
+                .child(div().pt_1().child(if self.status.session_file.is_empty() {
+                    "No session file yet".to_string()
+                } else {
+                    truncate(&self.status.session_file, 44)
+                }));
+        }
+        let sessions = self.visible_sessions(cx);
+        let current = self.status.session_file.clone();
+        let mut rows: Vec<Div> = Vec::new();
+        for session in &sessions {
+            let path = session.path.clone();
+            let is_current = !current.is_empty() && current == path;
+            let label = session.label();
+            let meta = format!(
+                "{} · {} msg · {}",
+                model::ago(session.modified, model::now_ms()),
+                session.messages,
+                truncate(&session.cwd, 26)
+            );
+            rows.push(
+                v_flex()
+                    .gap_0()
+                    .child(
+                        Button::new(format!("session-{path}"))
+                            .ghost()
+                            .xsmall()
+                            .w_full()
+                            .tooltip(session.stamp())
+                            .label(if is_current {
+                                format!("• {label}")
+                            } else {
+                                label
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.switch_session_to(&path, cx)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(meta),
+                    ),
+            );
+        }
+        if rows.is_empty() {
+            rows.push(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(if self.sessions_error.is_empty() {
+                        "No sessions in this store yet.".to_string()
+                    } else {
+                        format!("pi refused the session list: {}", self.sessions_error)
+                    }),
+            );
+        }
+        div()
+            .id("session-list")
+            .flex_shrink_0()
+            .max_h(px(240.))
+            .overflow_y_scroll()
+            .child(v_flex().gap_0p5().children(rows))
+    }
+
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let mut rows: Vec<Div> = Vec::new();
@@ -261,36 +345,34 @@ impl PiApp {
                     .text_color(theme.muted_foreground)
                     .child("SESSIONS")
                     .child(
-                        Button::new("new-session-from")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Plus)
-                            .tooltip("New session, optionally from an earlier one…")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.action(UiAction::NewSessionFrom, window, cx)
-                            })),
+                        h_flex()
+                            .gap_0p5()
+                            .items_center()
+                            .child(format!("{}", self.sessions.len()))
+                            .child(
+                                Button::new("refresh-sessions")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::RotateCw)
+                                    .tooltip("Reload the session store and pi's facts")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.action(UiAction::Refresh, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("new-session-from")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Plus)
+                                    .tooltip("New session, optionally from an earlier one…")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.action(UiAction::NewSessionFrom, window, cx)
+                                    })),
+                            ),
                     ),
             )
-            .child(
-                // pi exposes `switch_session`/`new_session` but no session
-                // listing, so this shows the current file and points at the
-                // path-based switch instead of scanning pi's session dir.
-                div()
-                    .id("session-info")
-                    .px_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(if self.status.session_file.is_empty() {
-                        "No session file yet".to_string()
-                    } else {
-                        truncate(&self.status.session_file, 44)
-                    })
-                    .child(
-                        div()
-                            .pt_1()
-                            .child("The RPC protocol does not list sessions; switch by path."),
-                    ),
-            )
+            .child(div().px_1().child(Input::new(&self.session_filter)))
+            .child(self.session_list(&theme, cx))
             .child(
                 h_flex()
                     .px_2()
@@ -370,6 +452,15 @@ impl PiApp {
         }
         for text in self.follow_up.iter() {
             chips.push(self.queue_chip("next", text, theme.warning));
+        }
+        // Typed while pi compacted: held locally and replayed once it finishes.
+        for prompt in self.held.items() {
+            let color = if prompt.follow_up {
+                theme.warning
+            } else {
+                theme.info
+            };
+            chips.push(self.queue_chip("held", &prompt.text, color));
         }
         for (path, _, _) in self.pending_images.iter() {
             let name = PathBuf::from(path)

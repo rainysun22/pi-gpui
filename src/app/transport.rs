@@ -402,6 +402,8 @@ impl PiApp {
                 }
             }
         }
+        // Compaction is over: replay whatever the user typed while it ran.
+        self.flush_held(cx);
         cx.notify();
     }
 
@@ -613,6 +615,8 @@ impl PiApp {
                 {
                     rpc::client(cx).request("get_available_thinking_levels", json!({}));
                 }
+                // A missed `compaction_end` must not strand held prompts.
+                self.flush_held(cx);
             }
             "get_messages" => {
                 if let Some(messages) = data.get("messages").and_then(|m| m.as_array()) {
@@ -632,6 +636,10 @@ impl PiApp {
                 if let Some(commands) = data.get("commands").and_then(|m| m.as_array()) {
                     self.commands = commands.iter().map(CmdInfo::from_value).collect();
                 }
+                // The bridge is only usable once pi lists its commands; ask for
+                // the facts it can report and for the CLI-only ones.
+                self.request_bridge(cx);
+                self.probe_cli(cx);
             }
             "get_available_thinking_levels" => {
                 if let Some(levels) = data.get("levels").and_then(|m| m.as_array()) {
@@ -758,6 +766,8 @@ impl PiApp {
                     self.refresh(cx);
                     // A fresh session starts with its own entry log.
                     self.load_entries(true, cx);
+                    // The session store now has a new "most recent" entry.
+                    self.request_sessions(cx);
                     self.activity.clear();
                     self.say("Session switched");
                 } else {
@@ -875,6 +885,13 @@ impl PiApp {
         }
         match method.as_str() {
             "notify" => {
+                // The bridge reports protocol facts (session store, cwd, trust,
+                // settings) as JSON behind a marker instead of prose.
+                let raw = model::s(value, "message");
+                if let Some(payload) = model::parse(&raw) {
+                    self.apply_bridge_payload(payload, cx);
+                    return;
+                }
                 let prefix = match model::s(value, "notifyType").as_str() {
                     "warning" => "Warning: ",
                     "error" => "Error: ",

@@ -20,6 +20,9 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 
 **Sessions**
 
+- Sidebar list of the session store (newest first, filterable) fed by the bridge
+  extension; one click switches by path. Without the bridge the sidebar falls back to
+  the current session file plus `Switch session…`.
 - New (optionally from an earlier transcript), clone, switch-by-path, fork-from-message,
   session renaming, HTML export, manual and automatic compaction, copy of the
   authoritative last reply.
@@ -45,24 +48,54 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 - Model picker with pricing/context metadata, thinking-level picker, model and thinking
   cycling, auto-compaction/retry switches.
 - Compaction events (manual or automatic) drive the inspector's compaction state and
-  leave a "last compaction" note with token counts or the failure reason.
+  leave a "last compaction" note with token counts or the failure reason. Text typed
+  while a compaction runs is held locally as `held` chips and replayed in order once it
+  ends, because pi rejects a prompt during compaction; extension commands still run
+  immediately.
 - Reconnect after pi exits, with the transport failure surfaced in the banner instead
   of only on stderr.
 
 **Runtime info**
 
-The gear menu shows only what the RPC reports: the active model, thinking level,
-steering/follow-up modes, context usage, session id and file, message count, connection
-state, the number of available models and commands, and a skills browser fed by
-`get_commands` (name, scope and the resolved path; the body is not part of the protocol,
-so there is no viewer). Pi's install version, packages and MCP servers are **not** shown:
-the protocol does not expose them, and the client does not read pi's files to invent
-them. Reconnect and light/dark theme live here too.
+The gear menu shows what pi reports: the active model, thinking level, steering/follow-up
+modes, context usage, session id and file, message count, connection state, the number of
+available models and commands, and a skills browser fed by `get_commands` (name, scope and
+the resolved path; the body is not part of the protocol, so there is no viewer). It also
+shows the working directory, pi's version, project trust, packages, the session count,
+MCP servers with their connection state, per-provider credential status and the effective
+settings. None of it is read from pi's files: every line comes from the RPC, the bridge
+extension below, or an official pi command run once per connection.
 
-Session listing is not part of the RPC either, so the sidebar shows the current session
-file and `Switch session…` opens one by path instead of scanning `~/.pi/agent/sessions`.
+Session listing is not part of the RPC either, so it also comes from the bridge extension.
 Likewise there is no retry-last-turn command: `Abort retry` cancels pi's own automatic
 retries.
+
+**Bridge extension**
+
+pi's RPC does not expose the session store, the effective settings, project trust, the
+current cwd, the pi version or MCP state. pi's own docs answer that with an extension
+(`docs/extensions.md`, "Session discovery"), so the client ships one:
+`extensions/pi-gpui-bridge.ts`, compiled into the binary by `src/bridge.rs`. On the first
+connection the client writes a stamped copy to `%APPDATA%\pi-gpui\pi-gpui-bridge.ts`
+(`$XDG_DATA_HOME/pi-gpui` elsewhere) and passes it with `-e`, so nothing the user
+configured is touched and nothing is left behind outside our own data directory.
+
+The extension registers two read-only commands, `pi-gpui:sessions` and `pi-gpui:env`. It
+answers them from `SessionManager.listAll(...)`, `pi.getSettings()`,
+`ctx.isProjectTrusted()`, `pi.getMcpServers()` and `ctx.sessionManager.getCwd()`, and
+reports back through the extension-UI `notify` channel with a `pi-gpui:json:` marker. The
+client parses that marker and nothing else; a pi without the bridge simply reports less.
+
+`Install bridge into pi` in the runtime dialog copies the same file into
+`~/.pi/agent/extensions/`, which makes `/pi-gpui:sessions` available to the user's
+terminal pi as well; while it is installed the client stops passing `-e` so the extension
+is not registered twice. `Remove bridge from pi` deletes it again, and only files carrying
+our version stamp are ever removed.
+
+Version, MCP connection state and credential status come from the pi CLI instead
+(`pi --version`, `pi mcp list --json`, `pi auth check --provider … --json`) — official
+commands that pi documents for use outside a session. They are spawned once per
+connection and on `Refresh`, never polled.
 
 ## Keyboard
 
@@ -145,8 +178,10 @@ all colours, radii and fonts come from `cx.theme()`.
 cargo test
 ```
 
-`src/model.rs` covers message parsing, streaming deltas, tool execution folding, session
-title extraction, directory encoding, stats and formatting, compaction event mapping
-(manual vs automatic), extension-UI cancel payloads and skill discovery.
-`src/rpc.rs` covers launch options (no implicit `--approve`), program resolution,
-missing-binary detection and base64.
+`src/model.rs` covers message parsing, streaming deltas, tool execution folding,
+compaction events, extension-UI cancel payloads, command metadata, bridge payloads
+(sessions, env, malformed markers) and CLI output (`--version`, `mcp list --json`,
+`auth check --json`). `src/bridge.rs` covers the stamped extension copy: identical copies
+are not rewritten and a file we did not write is never deleted. `src/rpc.rs` covers launch
+options (no implicit `--approve`, extension args), program resolution, missing-binary
+detection and base64.

@@ -140,6 +140,12 @@ impl PiApp {
         let status = self.status.clone();
         let stats = self.stats.clone();
         let disconnected = self.disconnected;
+        let env = self.env.clone();
+        let cli = self.cli.clone();
+        let session_count = self.sessions.len();
+        let bridge_global = self.bridge_global;
+        let bridge_available = self.bridge_available();
+        let cwd = self.cwd.clone();
         let me = self.me.clone();
         window.open_dialog(cx, move |dialog, _, cx| {
             let theme = cx.theme().clone();
@@ -211,7 +217,161 @@ impl PiApp {
                     },
                 ))
                 .child(field_row(&theme, "Models", models.to_string()))
-                .child(field_row(&theme, "Commands", commands.to_string()));
+                .child(field_row(&theme, "Commands", commands.to_string()))
+                .child(field_row(&theme, "Working dir", cwd.clone()))
+                .child(field_row(
+                    &theme,
+                    "Pi version",
+                    cli.version
+                        .clone()
+                        .unwrap_or_else(|| "not reported".to_string()),
+                ))
+                .child(field_row(
+                    &theme,
+                    "Project trusted",
+                    match env.as_ref().and_then(|env| env.trusted) {
+                        Some(true) => "yes".to_string(),
+                        Some(false) => "no".to_string(),
+                        None => "not reported".to_string(),
+                    },
+                ))
+                .child(field_row(
+                    &theme,
+                    "Packages",
+                    match env.as_ref() {
+                        Some(env) if env.packages.is_empty() => "none".to_string(),
+                        Some(env) => env.packages.join(", "),
+                        None => "not reported".to_string(),
+                    },
+                ))
+                .child(field_row(&theme, "Sessions", session_count.to_string()))
+                .child(field_row(
+                    &theme,
+                    "Bridge",
+                    if !bridge_available {
+                        "not loaded by pi".to_string()
+                    } else if bridge_global {
+                        "installed in pi's extensions dir".to_string()
+                    } else {
+                        "private copy, passed with -e".to_string()
+                    },
+                ));
+            // MCP: the CLI knows connection state; the extension only knows the
+            // servers other extensions registered. Show whichever pi reported.
+            let mcp: Vec<(String, String)> = if !cli.mcp.is_empty() {
+                cli.mcp
+                    .iter()
+                    .map(|server| (format!("{} · {}", server.name, server.scope), server.detail()))
+                    .collect()
+            } else {
+                env.as_ref()
+                    .map(|env| {
+                        env.mcp
+                            .iter()
+                            .map(|server| {
+                                (
+                                    format!("{} · {}", server.name, server.scope),
+                                    format!("registered · {}", server.transport),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            rows = rows.child(
+                div()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("MCP SERVERS ({})", mcp.len())),
+            );
+            if mcp.is_empty() {
+                let note = if cli.error.is_empty() {
+                    "None reported by pi.".to_string()
+                } else {
+                    format!("Could not ask the pi CLI: {}", cli.error)
+                };
+                rows = rows.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(note),
+                );
+            }
+            for (name, detail) in &mcp {
+                rows = rows.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().text_sm().child(name.clone()))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(detail.clone()),
+                        ),
+                );
+            }
+
+            rows = rows.child(
+                div()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("CREDENTIALS ({})", cli.auth.len())),
+            );
+            for status in &cli.auth {
+                rows = rows.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().text_sm().child(status.provider.clone()))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(if status.ready {
+                                    theme.muted_foreground
+                                } else {
+                                    theme.warning
+                                })
+                                .child(if status.ready {
+                                    format!("ready · {}", status.detail)
+                                } else {
+                                    status.detail.clone()
+                                }),
+                        ),
+                );
+            }
+
+            if let Some(env) = env.as_ref()
+                && !env.settings.is_empty()
+            {
+                rows = rows.child(
+                    div()
+                        .pt_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("SETTINGS ({})", env.settings.len())),
+                );
+                for (key, value) in &env.settings {
+                    rows = rows.child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().w(px(140.)).text_xs().child(key.clone()))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(value.clone()),
+                            ),
+                    );
+                }
+            }
+
             rows = rows.child(
                 div()
                     .pt_1()
@@ -252,7 +412,7 @@ impl PiApp {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(
-                        "Pi version, packages and MCP servers are not exposed by the RPC protocol.",
+                        "Version, packages, trust, settings and the session store come from the read-only pi-gpui bridge extension; MCP state and credentials come from the pi CLI. Neither is guessed locally.",
                     ),
             );
             let dark = theme.mode.is_dark();
@@ -275,6 +435,40 @@ impl PiApp {
                                 Theme::change(next, None, cx);
                             }),
                     )
+                    .when(bridge_global, |this| {
+                        this.child(
+                            Button::new("about-bridge-remove")
+                                .small()
+                                .outline()
+                                .label("Remove bridge from pi")
+                                .on_click({
+                                    let me = me.clone();
+                                    move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        let _ = me.update(cx, |app, cx| {
+                                            app.action(UiAction::RemoveBridge, window, cx)
+                                        });
+                                    }
+                                }),
+                        )
+                    })
+                    .when(!bridge_global, |this| {
+                        this.child(
+                            Button::new("about-bridge-install")
+                                .small()
+                                .outline()
+                                .label("Install bridge into pi")
+                                .on_click({
+                                    let me = me.clone();
+                                    move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        let _ = me.update(cx, |app, cx| {
+                                            app.action(UiAction::InstallBridge, window, cx)
+                                        });
+                                    }
+                                }),
+                        )
+                    })
                     .child(
                         Button::new("about-reconnect")
                             .small()

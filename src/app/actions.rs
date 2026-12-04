@@ -38,6 +38,8 @@ impl PiApp {
             UiAction::Reconnect => self.reconnect(window, cx),
             UiAction::Stats => self.open_stats_dialog(window, cx),
             UiAction::About => self.open_about_dialog(window, cx),
+            UiAction::InstallBridge => self.install_bridge(cx),
+            UiAction::RemoveBridge => self.remove_bridge(cx),
             UiAction::ClearQueue => {
                 self.request_clear_queue(cx);
             }
@@ -142,14 +144,44 @@ impl PiApp {
             return;
         }
 
+        // pi rejects a prompt for as long as a compaction runs, so hold the text
+        // and replay it from `compaction_end` instead of losing it to an error
+        // banner. Extension commands are the exception: pi runs those before
+        // that guard, so they go out immediately.
+        if self.status.compacting && !self.is_extension_command(&text) {
+            let images = std::mem::take(&mut self.pending_images);
+            self.held.push(text, images, submit == Submit::FollowUp);
+            self.composer
+                .update(cx, |state, cx| state.set_value("", window, cx));
+            self.say("Queued until compaction ends");
+            cx.notify();
+            return;
+        }
+        let images = std::mem::take(&mut self.pending_images);
+        self.composer
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.send_prompt(submit, text, images, cx);
+        cx.notify();
+    }
+
+    /// Send one prompt: a fresh one, or one that waited out a compaction.
+    ///
+    /// The editor is already cleared by the caller, so this stays callable from
+    /// the event loop, where there is no window to write back to.
+    fn send_prompt(
+        &mut self,
+        submit: Submit,
+        text: String,
+        images: Vec<(String, String, String)>,
+        cx: &mut Context<Self>,
+    ) {
         let mut params = json!({ "message": text });
-        if !self.pending_images.is_empty() {
-            let images: Vec<Value> = self
-                .pending_images
+        if !images.is_empty() {
+            let payload: Vec<Value> = images
                 .iter()
                 .map(|(_, mime, data)| json!({ "type": "image", "mimeType": mime, "data": data }))
                 .collect();
-            params["images"] = json!(images);
+            params["images"] = json!(payload);
         }
         if self.status.streaming {
             params["streamingBehavior"] = match submit {
@@ -160,19 +192,43 @@ impl PiApp {
         let was_streaming = self.status.streaming;
         let rollback = PromptRollback {
             text: text.clone(),
-            images: self.pending_images.clone(),
+            images,
             was_streaming,
         };
         let id = rpc::client(cx).request("prompt", params);
         self.pending.insert(id, rollback);
-        self.composer
-            .update(cx, |state, cx| state.set_value("", window, cx));
-        self.pending_images.clear();
         // Optimistic, but every answer path rolls this back: `handled` by an
         // extension command, a failure, or a turn that just ended.
         self.status.streaming = true;
         self.activity = "Thinking".into();
         self.banner = None;
+    }
+
+    /// Whether `text` names a command pi reported through `get_commands`; pi
+    /// executes those even while it compacts.
+    fn is_extension_command(&self, text: &str) -> bool {
+        let Some(name) = model::slash_command(text) else {
+            return false;
+        };
+        self.commands.iter().any(|command| command.name == name)
+    }
+
+    /// Replay what was held while pi compacted, in submit order.
+    ///
+    /// Called on `compaction_end` and on any state read that reports compaction
+    /// is over, so a missed event cannot strand the queue.
+    pub(super) fn flush_held(&mut self, cx: &mut Context<Self>) {
+        if self.held.is_empty() || self.status.compacting || !self.client.is_alive() {
+            return;
+        }
+        for prompt in self.held.drain() {
+            let submit = if prompt.follow_up {
+                Submit::FollowUp
+            } else {
+                Submit::Send
+            };
+            self.send_prompt(submit, prompt.text, prompt.images, cx);
+        }
         cx.notify();
     }
 
@@ -235,6 +291,15 @@ impl PiApp {
     /// current, and clearing early would blank the view for it.
     pub(super) fn begin_session_switch(&mut self) {
         self.session_switch.begin();
+        // Held prompts were typed for the session on screen; replaying them into
+        // the one about to open would be wrong.
+        if !self.held.is_empty() {
+            self.warn_banner(format!(
+                "Discarded {} message(s) held for the previous session",
+                self.held.len()
+            ));
+            self.held.clear();
+        }
     }
 
     /// Send a request whose answer describes the transcript on screen. The
@@ -328,5 +393,145 @@ impl PiApp {
         };
         self.composer
             .update(cx, |state, cx| state.set_value(next, window, cx));
+    }
+
+    // ------------------------------------------------------------ bridge data
+
+    /// True when the running pi process loaded the bridge extension. Everything
+    /// below is gated on this, so a pi without the extension degrades to "not
+    /// reported by the protocol" instead of showing invented values.
+    pub(super) fn bridge_available(&self) -> bool {
+        self.commands
+            .iter()
+            .any(|command| command.name == "pi-gpui:sessions")
+    }
+
+    fn has_bridge_command(&self, name: &str) -> bool {
+        self.commands.iter().any(|command| command.name == name)
+    }
+
+    /// Ask the bridge for the session store and the environment facts. Both are
+    /// read-only extension commands: pi answers them without starting a turn,
+    /// and the payload arrives as a `notify` (see `transport`).
+    pub(super) fn request_bridge(&mut self, cx: &mut Context<Self>) {
+        if !self.client.is_alive() || self.status.streaming || self.status.compacting {
+            return;
+        }
+        let client = rpc::client(cx);
+        if self.has_bridge_command("pi-gpui:sessions") {
+            client.request("prompt", json!({ "message": "/pi-gpui:sessions" }));
+        }
+        if self.has_bridge_command("pi-gpui:env") {
+            client.request("prompt", json!({ "message": "/pi-gpui:env" }));
+        }
+    }
+
+    /// Just the session store, e.g. after a switch named the current session.
+    pub(super) fn request_sessions(&mut self, cx: &mut Context<Self>) {
+        if !self.client.is_alive() || self.status.streaming || self.status.compacting {
+            return;
+        }
+        if self.has_bridge_command("pi-gpui:sessions") {
+            rpc::client(cx).request("prompt", json!({ "message": "/pi-gpui:sessions" }));
+        }
+    }
+
+    /// Apply one decoded bridge message.
+    pub(super) fn apply_bridge_payload(&mut self, payload: model::Payload, cx: &mut Context<Self>) {
+        // pi runs a session in the directory the session carries, which can
+        // differ from the launch directory. Follow it so the next launch and
+        // the sidebar labels describe the session on screen.
+        let cwd = payload.cwd().to_string();
+        if !cwd.is_empty() {
+            self.cwd = cwd;
+        }
+        match payload {
+            model::Payload::Sessions {
+                sessions, error, ..
+            } => {
+                self.sessions = sessions;
+                self.sessions_error = error;
+            }
+            model::Payload::Env(env) => {
+                if !env.error.is_empty() {
+                    self.sessions_error = env.error.clone();
+                }
+                self.env = Some(env);
+            }
+        }
+        self.bridge_global = crate::bridge::is_global_installed();
+        cx.notify();
+    }
+
+    /// Collect the few facts only the pi CLI reports. Runs on a worker thread:
+    /// each probe is a separate process, which must never block the UI.
+    pub(super) fn probe_cli(&mut self, cx: &mut Context<Self>) {
+        if self.cli_probing || !self.client.is_alive() {
+            return;
+        }
+        self.cli_probing = true;
+        let program = self.client.program().to_string();
+        let cwd = self.cwd.clone();
+        let mut providers: Vec<String> = self.models.iter().map(|m| m.provider.clone()).collect();
+        providers.sort();
+        providers.dedup();
+        let receiver = crate::cli::collect_async(program, cwd, providers);
+        cx.spawn(async move |this, cx| {
+            let facts = receiver.await.unwrap_or_default();
+            let _ = this.update(cx, |app, cx| app.apply_cli_facts(facts, cx));
+        })
+        .detach();
+    }
+
+    pub(super) fn apply_cli_facts(&mut self, facts: model::CliFacts, cx: &mut Context<Self>) {
+        self.cli = facts;
+        self.cli_probing = false;
+        cx.notify();
+    }
+
+    /// Copy the bridge into pi's global extensions directory. Opt-in: from then
+    /// on our code also runs in the user's terminal pi sessions.
+    pub(super) fn install_bridge(&mut self, cx: &mut Context<Self>) {
+        match crate::bridge::install_global() {
+            Ok(path) => {
+                self.bridge_global = true;
+                self.say(format!(
+                    "Bridge installed at {}; it takes effect the next time pi starts",
+                    path.display()
+                ));
+            }
+            Err(error) => self.fail_banner(format!("Could not install the bridge: {error}")),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn remove_bridge(&mut self, cx: &mut Context<Self>) {
+        match crate::bridge::remove_global() {
+            Ok(true) => {
+                self.bridge_global = false;
+                self.say("Removed the bridge from pi's extensions directory");
+            }
+            Ok(false) => {
+                self.bridge_global = false;
+                self.warn_banner("No bridge file was installed in pi's extensions directory");
+            }
+            Err(error) => self.fail_banner(format!("Could not remove the bridge: {error}")),
+        }
+        cx.notify();
+    }
+
+    /// Session rows the sidebar shows: the store order (newest first, as the
+    /// bridge sorted it) narrowed by the filter box.
+    pub(super) fn visible_sessions(&self, cx: &Context<Self>) -> Vec<model::SessionEntry> {
+        let needle = self.session_filter.read(cx).value().trim().to_lowercase();
+        self.sessions
+            .iter()
+            .filter(|session| {
+                needle.is_empty()
+                    || session.label().to_lowercase().contains(&needle)
+                    || session.cwd.to_lowercase().contains(&needle)
+            })
+            .cloned()
+            .collect()
     }
 }

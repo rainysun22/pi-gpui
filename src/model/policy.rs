@@ -156,6 +156,74 @@ pub fn merge_queued_text(existing: &str, queued: &[String]) -> String {
     parts.join("\n\n")
 }
 
+/// A prompt submitted while pi was compacting, waiting to be replayed.
+///
+/// pi refuses a `prompt` for as long as a compaction is running
+/// (`Cannot submit a prompt while compaction is in progress`, agent-session.js),
+/// so the client holds the text and its images and replays them after
+/// `compaction_end` — the same thing the TUI does with its
+/// `compactionQueuedMessages` list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldPrompt {
+    pub text: String,
+    pub images: Vec<(String, String, String)>,
+    /// Submitted with `Submit::FollowUp`, so it queues instead of steering.
+    pub follow_up: bool,
+}
+
+/// Prompts waiting for the compaction in progress to finish, in submit order.
+#[derive(Debug, Default)]
+pub struct HeldQueue {
+    items: Vec<HeldPrompt>,
+}
+
+impl HeldQueue {
+    pub fn push(
+        &mut self,
+        text: impl Into<String>,
+        images: Vec<(String, String, String)>,
+        follow_up: bool,
+    ) {
+        self.items.push(HeldPrompt {
+            text: text.into(),
+            images,
+            follow_up,
+        });
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn items(&self) -> &[HeldPrompt] {
+        &self.items
+    }
+
+    /// Take every held prompt out; the caller replays them in this order.
+    pub fn drain(&mut self) -> Vec<HeldPrompt> {
+        std::mem::take(&mut self.items)
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+}
+
+/// The command a composer line addresses, when it opens with `/`.
+///
+/// pi runs extension commands on `/name` before it looks at compaction, so those
+/// must be sent instead of held; everything else has to wait. Unlike `prompt`,
+/// `follow_up` refuses commands outright, so nothing but `prompt` can carry one.
+pub fn slash_command(text: &str) -> Option<&str> {
+    let rest = text.trim_start().strip_prefix('/')?;
+    let name = rest.split_whitespace().next().unwrap_or("");
+    (!name.is_empty()).then_some(name)
+}
+
 /// Whether an appended session entry can change the session tree, i.e. whether
 /// it is structural rather than a plain message. Keeps `entry_appended` from
 /// triggering a full `get_tree` for every message.

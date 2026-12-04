@@ -63,7 +63,7 @@ enum InspectorTab {
     Bash,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Submit {
     Send,
     FollowUp,
@@ -102,6 +102,10 @@ enum UiAction {
     Reconnect,
     Stats,
     About,
+    /// Copy the bridge extension into pi's global extensions directory.
+    InstallBridge,
+    /// Remove the bridge from that directory.
+    RemoveBridge,
     CycleModel,
     CycleThinking,
     CopyLastReply,
@@ -116,12 +120,28 @@ pub struct PiApp {
     models: Vec<model::ModelInfo>,
     thinking_levels: Vec<String>,
     commands: Vec<CmdInfo>,
+    /// Session store as reported by the bridge extension (`pi-gpui:sessions`).
+    sessions: Vec<model::SessionEntry>,
+    /// Refusal the bridge reported for the store (never a local guess).
+    sessions_error: String,
+    /// cwd, project trust, effective settings and packages (`pi-gpui:env`).
+    env: Option<model::EnvFacts>,
+    /// Facts only the pi CLI can answer: version, MCP state, credentials.
+    cli: model::CliFacts,
+    /// True while the CLI probe runs, so it is only started once per refresh.
+    cli_probing: bool,
+    /// True when pi discovers our bridge file in its global extensions dir.
+    bridge_global: bool,
+    /// Search text for the session list.
+    session_filter: Entity<InputState>,
     tree: Vec<EntryInfo>,
     entries: Vec<EntryRow>,
     fork_points: Vec<ForkPoint>,
     bash_log: Vec<BashRecord>,
     steering: Vec<String>,
     follow_up: Vec<String>,
+    /// Prompts submitted while pi compacted, replayed once it finishes.
+    held: model::HeldQueue,
     pending_images: Vec<(String, String, String)>, // path, mime, base64
     cwd: String,
     banner: Option<String>,
@@ -301,12 +321,20 @@ impl PiApp {
             models: Vec::new(),
             thinking_levels: Vec::new(),
             commands: Vec::new(),
+            sessions: Vec::new(),
+            sessions_error: String::new(),
+            env: None,
+            cli: model::CliFacts::default(),
+            cli_probing: false,
+            bridge_global: crate::bridge::is_global_installed(),
+            session_filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions")),
             tree: Vec::new(),
             entries: Vec::new(),
             fork_points: Vec::new(),
             bash_log: Vec::new(),
             steering: Vec::new(),
             follow_up: Vec::new(),
+            held: model::HeldQueue::default(),
             pending_images: Vec::new(),
             cwd,
             banner: launch_error.clone(),

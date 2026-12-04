@@ -461,6 +461,42 @@ mod policy_tests {
     }
 
     #[test]
+    fn held_prompts_are_replayed_in_order_with_their_submit_flavor() {
+        let mut held = HeldQueue::default();
+        assert!(held.is_empty());
+        held.push(
+            "first",
+            vec![("a.png".into(), "image/png".into(), "AAA".into())],
+            false,
+        );
+        held.push("second", Vec::new(), true);
+        assert_eq!(held.len(), 2);
+        let texts: Vec<&str> = held.items().iter().map(|held| held.text.as_str()).collect();
+        assert_eq!(texts, vec!["first", "second"]);
+
+        let drained = held.drain();
+        assert_eq!(drained.len(), 2);
+        assert_eq!(drained[0].text, "first");
+        assert_eq!(drained[0].images.len(), 1);
+        assert!(!drained[0].follow_up, "plain sends steer after compaction");
+        assert!(drained[1].follow_up, "a follow-up keeps its flavor");
+        // Draining hands the queue back empty, so a replay cannot double-send.
+        assert!(held.is_empty());
+        assert!(held.drain().is_empty());
+    }
+
+    #[test]
+    fn only_slash_names_count_as_commands() {
+        assert_eq!(slash_command("/audit-cwd"), Some("audit-cwd"));
+        assert_eq!(slash_command("  /skill:pdf now"), Some("skill:pdf"));
+        // pi needs the slash to be the first character, and a bare slash is not
+        // a command, so both are held for the compaction to finish.
+        assert_eq!(slash_command("please /compact"), None);
+        assert_eq!(slash_command("/"), None);
+        assert_eq!(slash_command("plain text"), None);
+    }
+
+    #[test]
     fn only_structural_entries_refresh_the_tree() {
         assert!(!entry_changes_tree("message"));
         assert!(!entry_changes_tree(""));
@@ -802,5 +838,119 @@ mod system_message_tests {
         let mut other = Conversation::default();
         other.load(&reloaded);
         assert_eq!(other.messages.len(), conv.messages.len());
+    }
+
+    #[test]
+    fn parses_bridge_session_payloads() {
+        let payload = json!({
+            "kind": "sessions",
+            "cwd": "E:/w",
+            "sessions": [{
+                "path": "C:/s/a.jsonl",
+                "id": "a01",
+                "cwd": "E:/w",
+                "name": null,
+                "parent": null,
+                "modified": 1700000000000.0,
+                "messages": 12,
+                "title": "hello  world"
+            }]
+        });
+        let text = format!("{}{}", MARKER, payload);
+        let Some(Payload::Sessions {
+            cwd,
+            sessions,
+            error,
+        }) = parse(&text)
+        else {
+            panic!("sessions payload");
+        };
+        assert!(error.is_empty());
+        assert_eq!(cwd, "E:/w");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].label(), "hello world");
+        assert_eq!(sessions[0].messages, 12);
+        assert_eq!(sessions[0].stamp(), "a.jsonl");
+        assert_eq!(ago(sessions[0].modified, 1_700_000_120_000.0), "2m");
+        assert_eq!(ago(0.0, 900_000.0), "");
+        assert_eq!(ago(1_000_000.0, 1_900_000.0), "15m");
+    }
+
+    #[test]
+    fn parses_bridge_env_payload() {
+        let payload = json!({
+            "kind": "env",
+            "cwd": "E:/w",
+            "trusted": false,
+            "packages": ["npm:a", "npm:b"],
+            "settings": {"zeta": 2, "alpha": {"on": true}},
+            "mcp": [{"name": "one", "transport": "stdio"}]
+        });
+        let Some(Payload::Env(env)) = parse(&format!("{}{}", MARKER, payload)) else {
+            panic!("env payload");
+        };
+        assert_eq!(env.cwd, "E:/w");
+        assert_eq!(env.trusted, Some(false));
+        assert_eq!(env.packages, vec!["npm:a", "npm:b"]);
+        assert_eq!(env.settings[0].0, "alpha", "keys are sorted");
+        assert_eq!(env.settings[0].1, r#"{"on":true}"#);
+        assert_eq!(env.mcp[0].transport, "stdio");
+    }
+
+    #[test]
+    fn ignores_unmarked_or_malformed_bridge_text() {
+        assert!(parse("pi-gpui is not a bridge message").is_none());
+        assert!(parse(&format!("{}{{", MARKER)).is_none());
+        assert!(parse(&format!("{}{{\"kind\":\"other\"}}", MARKER)).is_none());
+        assert!(parse(&format!("{}{{\"kind\":\"sessions\"}}", MARKER)).is_some());
+    }
+
+    #[test]
+    fn parses_cli_facts() {
+        assert_eq!(
+            parse_version(
+                "1.7.0
+"
+            )
+            .as_deref(),
+            Some("1.7.0")
+        );
+        assert_eq!(
+            parse_version(
+                "pi 0.9.1
+"
+            )
+            .as_deref(),
+            Some("0.9.1")
+        );
+        assert_eq!(parse_version(""), None);
+
+        let mcp = json!({
+            "servers": [
+                {"name": "db", "scope": "user", "state": "connected", "tools": [1, 2], "error": null},
+                {"name": "net", "scope": "project", "state": "failed", "tools": [], "error": "fetch failed"}
+            ],
+            "errors": []
+        });
+        let servers = parse_mcp(&mcp.to_string());
+        assert_eq!(servers.len(), 2);
+        assert_eq!(servers[0].detail(), "connected · 2 tool(s)");
+        assert_eq!(servers[1].detail(), "failed: fetch failed");
+        assert!(parse_mcp("not json").is_empty());
+
+        let ready = json!({"status": "ready", "provider": "opencode-go", "authType": "api_key"});
+        assert_eq!(
+            parse_auth("opencode-go", &ready.to_string()),
+            Some(AuthStatus {
+                provider: "opencode-go".to_string(),
+                ready: true,
+                detail: "api_key".to_string(),
+            })
+        );
+        let missing = json!({"status": "not_ready", "provider": "anthropic", "reason": "credentials_not_configured"});
+        let status = parse_auth("anthropic", &missing.to_string()).expect("status");
+        assert!(!status.ready);
+        assert_eq!(status.detail, "credentials_not_configured");
+        assert!(parse_auth("anthropic", "{}").is_none());
     }
 }
