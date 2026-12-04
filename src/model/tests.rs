@@ -560,6 +560,26 @@ mod policy_tests {
     }
 
     #[test]
+    fn newest_control_request_wins_over_a_late_answer() {
+        let mut latest = Latest::default();
+        assert!(!latest.pending());
+        latest.issue("rpc-1");
+        assert!(latest.pending());
+        latest.issue("rpc-2");
+        assert!(latest.is_current("rpc-2"));
+        // The older answer resolves nothing and must not clear the newer one.
+        assert!(!latest.settle("rpc-1"));
+        assert!(latest.pending());
+        assert!(latest.settle("rpc-2"));
+        assert!(!latest.pending());
+        // A dead transport drops the pending state without naming a winner.
+        latest.issue("rpc-3");
+        latest.reset();
+        assert!(!latest.pending());
+        assert!(!latest.settle("rpc-3"));
+    }
+
+    #[test]
     fn session_switch_restores_state_and_rejects_old_answers() {
         let mut gate = SessionSwitch::default();
         let before = gate.generation();

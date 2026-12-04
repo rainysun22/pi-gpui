@@ -274,6 +274,38 @@ impl PiApp {
         cx.notify();
     }
 
+    /// Flip the steering mode. pi's answer carries no payload, so the value on
+    /// screen keeps showing the mode pi last reported until `get_state` names
+    /// the new one; a failed request leaves it untouched.
+    pub(super) fn toggle_steering_mode(&mut self, cx: &mut Context<Self>) {
+        if self.steering_request.pending() {
+            return;
+        }
+        let next = if self.status.steering_mode == "all" {
+            "one-at-a-time"
+        } else {
+            "all"
+        };
+        let id = rpc::client(cx).request("set_steering_mode", json!({ "mode": next }));
+        self.steering_request.issue(&id);
+        cx.notify();
+    }
+
+    /// Same contract as [`Self::toggle_steering_mode`], for `follow_up_mode`.
+    pub(super) fn toggle_follow_up_mode(&mut self, cx: &mut Context<Self>) {
+        if self.follow_up_request.pending() {
+            return;
+        }
+        let next = if self.status.follow_up_mode == "all" {
+            "one-at-a-time"
+        } else {
+            "all"
+        };
+        let id = rpc::client(cx).request("set_follow_up_mode", json!({ "mode": next }));
+        self.follow_up_request.issue(&id);
+        cx.notify();
+    }
+
     pub(super) fn switch_session_to(&mut self, path: &str, cx: &mut Context<Self>) {
         self.begin_session_switch();
         rpc::client(cx).request("switch_session", json!({ "sessionPath": path }));

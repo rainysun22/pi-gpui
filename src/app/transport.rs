@@ -86,6 +86,9 @@ impl PiApp {
                 self.queue_snapshots.clear();
                 self.session_switch.finish();
                 self.stop.finish();
+                self.steering_request.reset();
+                self.follow_up_request.reset();
+                self.rename_request.reset();
                 self.attach_events(events, window, cx);
                 self.say("Reconnected to pi");
                 self.refresh(cx);
@@ -300,6 +303,9 @@ impl PiApp {
                 self.queue_snapshots.clear();
                 self.session_switch.finish();
                 self.stop.finish();
+                self.steering_request.reset();
+                self.follow_up_request.reset();
+                self.rename_request.reset();
                 let never_connected = self.status.session_id.is_empty();
                 let program = self.client.program();
                 // A bad --session/--continue also exits here, so name the flags
@@ -329,6 +335,9 @@ impl PiApp {
                 self.queue_snapshots.clear();
                 self.session_switch.finish();
                 self.stop.finish();
+                self.steering_request.reset();
+                self.follow_up_request.reset();
+                self.rename_request.reset();
                 self.fail_banner(message);
                 cx.notify();
             }
@@ -580,6 +589,11 @@ impl PiApp {
                 // (a run that ended, a renamed session).
                 self.refresh(cx);
             }
+            // A control whose newer request is already in flight must stay busy:
+            // `settle` only answers the request it is still waiting for.
+            self.rename_request.settle(&response_id);
+            self.steering_request.settle(&response_id);
+            self.follow_up_request.settle(&response_id);
             self.fail_banner(message);
             cx.notify();
             return;
@@ -752,10 +766,20 @@ impl PiApp {
                     self.refresh(cx);
                 }
             }
-            // The success payload carries no name, so keep what we just set.
-            "set_session_name" => {
-                if let Some(name) = model::os(&data, "name") {
-                    self.status.session_name = name;
+            // The success payload carries no name, and pi answers no mode at all:
+            // the effective value is only in `get_state`, so read it back instead
+            // of trusting what was sent. An answer to a superseded request is
+            // ignored so it cannot overwrite the newer one's result.
+            "set_steering_mode" | "set_follow_up_mode" | "set_session_name" => {
+                let current = if command == "set_steering_mode" {
+                    self.steering_request.settle(&response_id)
+                } else if command == "set_follow_up_mode" {
+                    self.follow_up_request.settle(&response_id)
+                } else {
+                    self.rename_request.settle(&response_id)
+                };
+                if current {
+                    self.session_request("get_state", json!({}), cx);
                 }
             }
             "bash" => {

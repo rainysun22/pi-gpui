@@ -897,17 +897,10 @@ impl PiApp {
                             .xsmall()
                             .outline()
                             .w_full()
+                            .loading(self.steering_request.pending())
                             .label(format!("Steer: {}", dash(&self.status.steering_mode)))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                let next = if this.status.steering_mode == "all" {
-                                    "one-at-a-time"
-                                } else {
-                                    "all"
-                                };
-                                rpc::client(cx)
-                                    .request("set_steering_mode", json!({ "mode": next }));
-                                this.status.steering_mode = next.to_string();
-                                cx.notify();
+                                this.toggle_steering_mode(cx)
                             })),
                     )
                     .child(
@@ -915,17 +908,10 @@ impl PiApp {
                             .xsmall()
                             .outline()
                             .w_full()
+                            .loading(self.follow_up_request.pending())
                             .label(format!("Queue: {}", dash(&self.status.follow_up_mode)))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                let next = if this.status.follow_up_mode == "all" {
-                                    "one-at-a-time"
-                                } else {
-                                    "all"
-                                };
-                                rpc::client(cx)
-                                    .request("set_follow_up_mode", json!({ "mode": next }));
-                                this.status.follow_up_mode = next.to_string();
-                                cx.notify();
+                                this.toggle_follow_up_mode(cx)
                             })),
                     ),
             )

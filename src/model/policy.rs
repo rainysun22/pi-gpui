@@ -274,6 +274,50 @@ impl SessionSwitch {
     }
 }
 
+/// The newest request a UI control is waiting on.
+///
+/// pi's `set_steering_mode`, `set_follow_up_mode` and `set_session_name` answers
+/// carry no payload, so the control's value only changes once `get_state`
+/// reports it. One request may be in flight per control: issuing another
+/// supersedes the older one, whose answer still arrives but describes an
+/// intent that is no longer the newest.
+#[derive(Debug, Default)]
+pub struct Latest {
+    id: Option<String>,
+}
+
+impl Latest {
+    /// Register a just-sent request as the one whose answer wins.
+    pub fn issue(&mut self, id: &str) {
+        self.id = Some(id.to_string());
+    }
+
+    /// Whether `id` is still the newest request.
+    pub fn is_current(&self, id: &str) -> bool {
+        self.id.as_deref() == Some(id)
+    }
+
+    /// A request is still waiting for its answer; the control stays busy.
+    pub fn pending(&self) -> bool {
+        self.id.is_some()
+    }
+
+    /// The answer for `id` arrived. Returns whether it was the newest request;
+    /// an answer to a superseded request changes nothing.
+    pub fn settle(&mut self, id: &str) -> bool {
+        if !self.is_current(id) {
+            return false;
+        }
+        self.id = None;
+        true
+    }
+
+    /// The transport died, so nothing can answer any more.
+    pub fn reset(&mut self) {
+        self.id = None;
+    }
+}
+
 /// What to do with queued input after `clear_queue` answered.
 #[derive(Debug, PartialEq, Eq)]
 pub enum QueueRestore {

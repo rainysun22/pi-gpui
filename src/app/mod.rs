@@ -175,6 +175,13 @@ pub struct PiApp {
     queue_snapshots: HashMap<String, String>,
     /// The Esc/Stop flow currently running, so it stays `clear_queue` → `abort`.
     stop: model::StopFlow,
+    /// Newest unanswered `set_steering_mode` / `set_follow_up_mode` /
+    /// `set_session_name` request. pi answers those without a payload, so the
+    /// value on screen only follows `get_state`, and an answer to a superseded
+    /// request must not be applied.
+    steering_request: model::Latest,
+    follow_up_request: model::Latest,
+    rename_request: model::Latest,
     /// Session-scoped answers dropped because a switch had started.
     stale_responses: usize,
     /// Last response that arrived for a request we no longer track.
@@ -338,6 +345,9 @@ impl PiApp {
             session_requests: HashMap::new(),
             queue_snapshots: HashMap::new(),
             stop: model::StopFlow::default(),
+            steering_request: model::Latest::default(),
+            follow_up_request: model::Latest::default(),
+            rename_request: model::Latest::default(),
             stale_responses: 0,
             last_late_response: None,
             late_responses: 0,

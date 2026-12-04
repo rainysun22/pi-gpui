@@ -654,11 +654,14 @@ impl PiApp {
                                             app.banner =
                                                 Some("Session name cannot be empty".into());
                                         } else {
-                                            rpc::client(cx).request(
+                                            // pi echoes no name; the header follows
+                                            // `get_state`/`session_info_changed`, so
+                                            // nothing is shown before pi confirms.
+                                            let id = rpc::client(cx).request(
                                                 "set_session_name",
                                                 json!({ "name": name }),
                                             );
-                                            app.status.session_name = name;
+                                            app.rename_request.issue(&id);
                                         }
                                         cx.notify();
                                     });
