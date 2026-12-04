@@ -1,21 +1,42 @@
-# Pi Agent JSON-RPC 能力缺口审计
+# Pi Agent JSON-RPC 能力缺口审计（修订版）
 
-- 审计对象：`pi-gpui`（GPUI Kit 桌面客户端，本仓库 `master` @ `1e014b2`）
+- 审计对象：`pi-gpui`（GPUI Kit 桌面客户端，本仓库 `master` @ `adfe1ed`）
 - 审计基准：Pi Agent **1.7.0**（本机安装版）
   `C:/Users/Liuzifeng/.pi/agent/install/releases/1.7.0/node_modules/@earendil-works/pi-coding-agent`
   下文简写为 `pi/`（例：`pi/docs/rpc-commands.md:155`）。
-- 审计日期：2026-12-04
+- 审计日期：2026-12-04（首版）／2026-12-04（修订）
 - 审计性质：**只读**。未修改 Pi Agent，未修改本仓库业务代码，未新增 RPC 方法，未通过读写 Pi 内部文件补齐任何能力。
-- 关联文档：`docs/rpc-coverage-audit.md`（33 条命令的覆盖情况）、`docs/official-feature-gap-audit.md`（交互面差异）。本文只回答一个问题：**Pi 已经具备、桌面 UI 有必要支持、但官方 RPC 没有暴露的能力有哪些。**
+- 第三轮修订（同日）：G1/G3(读)/G5/G6/G7/G8/G9 与“Pi 版本”已按本文推荐的官方通道落地——`extensions/pi-gpui-bridge.ts`（由 `src/bridge.rs` 内置、默认以 `-e` 传入）回传会话列表 / cwd / settings / 信任 / 已注册 MCP，本客户端再对 `pi --version`、`pi mcp list --json`、`pi auth check --provider <p> --json` 做一次性只读探测。§3 相应行已改为“已实现”，实现明细见 `docs/rpc-feature-matrix.md`。
+- 修订说明：本文直接采用已完成的两轮审计（`docs/rpc-coverage-audit.md`、`docs/official-feature-gap-audit.md` 与 G1–G19 结论）作为依据，**不重新开展审计**；本次只修正判断口径、接入结论与优先级，并删除“没有专用 RPC 就要求新增 RPC”的旧推理。
+- 关联文档：`docs/rpc-coverage-audit.md`（33 条命令的覆盖情况）、`docs/official-feature-gap-audit.md`（交互面差异）。
 
-判定口径：
+本文回答一个问题：**Pi 已经具备、桌面 UI 有必要支持的能力，各自应该通过哪条官方通道接入。** 结论不再是“要 Pi 补哪些 RPC”，而是“哪些走 RPC，哪些走官方 Extensions API / CLI / Extension UI / SDK，哪些确实没有官方方式”。
 
-| 取值 | 含义 |
+---
+
+## 0. 项目核心原则
+
+1. **Pi Agent 是唯一 Agent Runtime。** 会话、消息、工具循环、压缩、重试、模型与认证、MCP、扩展生命周期全部由 Pi 负责。
+2. **GPUI 只负责桌面 UI、交互和状态展示。** 渲染、键位、焦点、面板布局、本地视图状态属于客户端；Agent 业务状态一律来自 Pi。
+3. **优先使用官方 JSON-RPC。** `pi --mode rpc` 的 33 条命令与事件是桌面端的主通道，能走 RPC 的能力不另开通道。
+4. **RPC 没有提供的能力，优先使用 Pi Agent 官方文档推荐的方式实现**：Extensions API、`pi` CLI、Extension UI、SDK 等。官方文档明确支持的操作，可以由 **Pi 官方扩展在 Runtime 内执行**，但 GPUI 仍然只能通过 RPC 调用（例如通过 `get_commands` 发现并由 `prompt` 触发的扩展命令），不得直接调用 Pi 内部模块。
+5. **官方没有受支持的实现方式时，不自行实现**：明确记录为“暂不支持”或“官方接口需求”，不读 Pi 内部文件、不解析 JSONL、不写第二套配置、不复刻全部 TUI 功能。
+
+### 判定口径（三层）
+
+| 层级 | 判定 | 处置 |
+|---|---|---|
+| **L1 · RPC 已提供** | `rpc-mode.js` 中存在该命令/事件/字段，且文档给出参数与返回 | 直接使用 RPC，客户端只做协议适配与展示 |
+| **L2 · RPC 未提供，官方文档推荐其他方式** | Pi 文档（`extensions.md`、`cli.md`、`rpc-extension-ui.md`、`sdk.md` 等）明确给出入口 | 按官方推荐方式接入；需要 Runtime 内执行的，由官方扩展承担，GPUI 只经 RPC 调用 |
+| **L3 · 官方无受支持方式** | 文档与公开 API 都没有非交互入口 | **不自行实现**，记录为“暂不支持”或“官方接口需求” |
+
+补充口径：
+
+| 标记 | 含义 |
 |---|---|
-| `RPC 已暴露` | 官方 `rpc-mode.js` 中存在该命令/事件/字段，且文档给出参数与返回 |
-| `RPC 缺失` | Pi 内部有实现（`dist/core/*`），但 `pi --mode rpc` 无任何命令/事件/字段可达 |
-| `TUI 专属` | 只在交互式 TUI 或 `pi` CLI 中实现，RPC 无入口 |
-| `待核实` | 文档与源码未能给出确定结论，不作为事实使用 |
+| `已验证（1.7.0）` | 在本机 1.7.0 的 `dist/*.d.ts` / `rpc-mode.js` / 文档中直接核到 |
+| `待核实` | 结论来自文档或类型定义，但**未在当前版本实测**；不得表述为已验证通过 |
+| `实测（1.7.0）` | 已在 1.7.0 上真实运行验证（`pi --mode rpc` + 探针扩展 + 官方 CLI），见 §7.5 |
 
 ---
 
@@ -30,7 +51,7 @@
 | 对话 | `prompt` | `{message, images?, streamingBehavior?}` → `{disposition:"started"\|"queued"\|"handled"}`（`pi/docs/rpc.md`） |
 | | `steer` / `follow_up` | `{message, images?}` → 同 `prompt` |
 | | `abort` / `clear_queue` | `{}` |
-| 队列模式 | `set_steering_mode` / `set_follow_up_mode` | `{mode}` |
+| 队列模式 | `set_steering_mode` / `set_follow_up_mode` | `{mode}`（成功响应无 payload，权威值只能由 `get_state` 读回） |
 | 模型 | `set_model` | `{provider, modelId}` 或 `{modelId}` |
 | | `cycle_model` | `{}` → `{model, thinkingLevel, isScoped}` |
 | | `get_available_models` | `{}` → `{models:[Model]}`（含 `cost`、`contextWindow`） |
@@ -43,9 +64,9 @@
 | | `fork` / `clone` | `{entryId}` / `{}` |
 | | `get_fork_messages` | `{}` → `{messages:[{entryId,text}]}`（仅活动分支上的用户消息） |
 | | `get_entries` / `get_tree` | `{since?}` / `{}` → 条目数组 / `{tree,leafId}` |
-| | `set_session_name` | `{name}` |
+| | `set_session_name` | `{name}`（成功响应无 payload） |
 | | `get_last_assistant_text` | `{}` → `{text\|null}` |
-| 状态 | `get_state` | `{}` → `{model, thinkingLevel, isStreaming, isCompacting, steeringMode, followUpMode, sessionFile, sessionId, sessionName?, autoCompactionEnabled, messageCount, pendingMessageCount}`（`pi/docs/rpc-commands.md:155-183`） |
+| 状态 | `get_state` | `{}` → `{model, thinkingLevel, isStreaming, isCompacting, steeringMode, followUpMode, sessionFile, sessionId, sessionName?, autoCompactionEnabled, messageCount, pendingMessageCount}`（`pi/dist/modes/rpc/rpc-mode.js:365-381`） |
 | | `get_session_stats` | `{}` → 消息数、`tokens{input,output,cacheRead,cacheWrite,total}`、`cost`、`contextUsage{tokens,contextWindow,percent}` |
 | 导出 | `export_html` | `{outputPath?}` → `{path}`——**只有 HTML** |
 | 消息 | `get_messages` | `{}` → 全部消息 |
@@ -60,52 +81,63 @@
 - 压缩/重试：`compaction_start{reason}`、`compaction_end{result,aborted,willRetry,errorMessage}`、`auto_retry_start|end`、`summarization_retry_scheduled|attempt_start|finished`。
 - RPC 专属：`bash_execution_update{id,delta}`、`extension_error`；Extension UI 记录属独立子协议（`pi/docs/rpc-extension-ui.md`）。
 
-### 1.3 RPC 明确拿不到的数据
+### 1.3 没有专用 RPC 的能力
 
-`pi/docs/rpc-commands.md` 与 `rpc-mode.js` 中均无入口，逐项核对如下：
+> **关键区分：没有专用 RPC ≠ 没有官方接入方式。**
+> 本节只说明“RPC 通道没有对应命令/字段”，不代表这些能力不可用。是否有官方替代入口见 §2 的“官方替代接入方式”列；由此得出的三层归类见 §4。
+> 反例：会话列表没有 RPC，但官方 Extensions API 的 `SessionManager.list()/listAll()` 可枚举；版本号没有 RPC，但官方 `pi --version` 可直接读取。把前者写成“必须新增 `list_sessions`”就是本版要纠正的错误推理。
 
-1. 会话列表、搜索、排序、删除（`list_sessions` / `delete_session` 不存在）。
-2. 会话导入（`/import`）、JSONL 导出（`export_html` 只有 HTML）。
-3. `get_state` 不含 `cwd`、不含 `autoRetryEnabled`（而 `set_auto_retry` 存在，读写不对称）。
-4. settings（75 个键，`grep -c '^| \`' pi/docs/settings.md`）整体无读取/写入命令，只有 6 个专用 setter（模型、思考、压缩开关、重试开关、两种队列模式）。
-5. 项目信任（trust）的查询与写入。
-6. 认证状态与登录（`/login`、`pi auth check --json` 均无 RPC 形式）。
-7. MCP：服务器列表、状态、启用/禁用、exposure、OAuth 登录/登出（仅 `pi mcp ...` CLI 与 TUI `/mcp`）。
-8. Packages：安装列表、版本、更新、changelog；Pi 自身版本号。
-9. 会话树**跳转**（只有只读 `get_tree`，没有 `navigateTree` 入口）。
-10. 命令/技能正文（`get_commands` 只给 `path`）。
-11. `/share`（上传会话并返回 viewer 链接）、`/bug`。
-12. 主题、快捷键、changelog、`/reload`、`/scoped-models`、`/llama` 等 TUI 设置面。
-13. 累计修改文件（`branchSummary` 的 cumulative file tracking，`pi/docs/compaction.md:200`）没有统计字段。
+| 能力 | RPC 现状（1.7.0） | 官方替代方式 | 层级 |
+|---|---|---|---|
+| 会话列表 / 搜索 / 排序 | 无枚举命令；`get_state` 只给当前 `sessionFile`/`sessionId` | Extensions API：`SessionManager.list(cwd, sessionDir?, onProgress?, signal?)`、`listAll(...)`（`pi/dist/core/session-manager.d.ts:415`、`:420-421`） | L2 |
+| 会话删除 | 无命令 | 官方仅交互式入口：`/resume` 会话选择器删除（`pi/docs/sessions.md:34`；`pi/dist/modes/interactive/components/session-selector.js:573 deleteSessionFile`） | L2（仅 TUI） |
+| 会话导入 | 无命令 | 交互式 `/import`（`pi/docs/sessions.md:31`）或 SDK | L2（仅 TUI） |
+| JSONL 导出 | `export_html` 只有 HTML | 交互式 `/export` 支持 HTML 或 JSONL（`pi/docs/slash-commands.md:38`） | L2（仅 TUI） |
+| `get_state.cwd` | 字段不存在（`rpc-mode.js:365-381` 无 `cwd`） | Extensions API `ctx.sessionManager.getCwd()`（`session-manager.d.ts:178` 的 `ReadonlySessionManager` 含 `getCwd`；实现见 `:250`）；或官方 RPC `bash` | L2 |
+| `get_state.autoRetryEnabled` | 字段不存在；而 `set_auto_retry` 存在（读写不对称） | **无确认的状态读取接口**（不推测 settings 键落点） | L3 |
+| Settings（75 键） | 只有 6 个专用 setter（模型、思考、压缩开关、重试开关、两种队列模式） | 读：Extensions API `pi.getSettings()` 返回合并后的生效设置（已实测，受信任影响）；写：仅 TUI `/settings`（`pi/docs/slash-commands.md:11`）；`pi config` 只负责 package 资源开关（`pi/docs/cli.md:269`） | L2（只读经扩展）/L2（写入仅 TUI） |
+| 项目信任 | 无查询、无写入 | 查询：Extensions API `ctx.isProjectTrusted()`（`pi/dist/core/extensions/types.d.ts:263`）；持久化：官方 `/trust`（`pi/docs/security.md:27-35`）或启动参数 `-a/--approve`、`-na/--no-approve` | L2 |
+| 认证状态 | 无命令 | CLI：`pi auth check --provider <p> --json`（`pi/docs/cli.md:321-336`） | L2 |
+| 认证登录/登出 | 无命令 | CLI：`pi auth login\|logout <provider>`，交互式（浏览器/设备码，`--api-key`、`--no-browser`） | L2（仅交互） |
+| MCP 状态 | 无命令 | 连接状态：CLI `pi mcp list [--json]`（`pi/docs/cli.md:352`）；已注册配置：Extensions API `pi.getMcpServers()`（只给已注册项，无 `state`/`tools`，已实测） | L2 |
+| MCP 控制 / OAuth | 无命令 | CLI：`pi mcp add\|remove\|login\|logout`（`pi/docs/cli.md:343-356`）；TUI `/mcp` | L2 |
+| 会话树跳转 + 分支摘要 | 只有只读 `get_tree` | Extensions API：`ctx.navigateTree(targetId, options)`（`types.d.ts:332`；实现 `pi/dist/core/agent-session.d.ts:896`）；分支摘要由该调用触发（`pi/docs/compaction.md:169`） | L2 |
+| Pi 版本 / packages | 无命令 | 版本：CLI `pi --version`（`pi/docs/cli.md:249`）；packages：CLI `pi list`（`:267`，纯文本）或 Extensions API `pi.getSettings().packages`（只有 source 列表，已实测） | L2 |
+| 命令/技能正文 | `get_commands` 只给 `path` | 现有元数据 + 官方资源访问方式；**不新增 `read_command`** | L3 |
+| 包安装/更新 | 无命令 | CLI：`pi install\|remove\|uninstall\|update`（`pi/docs/cli.md:254-299`） | L2 |
+| `/share`、`/bug` | 无命令 | 仅交互式 TUI | L3（非核心） |
+| 主题、快捷键、`/reload`、`/changelog`、`/scoped-models`、`/llama` | 无命令 | TUI 进程内配置 / 桌面端本地状态 | L3（非核心） |
+| 累计修改文件统计 | 无字段 | 可由工具卡片推导 | L3（非核心） |
 
 ---
 
-## 2. Pi Agent 已有功能 ↔ RPC 暴露情况
+## 2. Pi Agent 已有功能 ↔ RPC ↔ 官方替代接入方式
 
-| Pi 能力 | 官方实现位置 | RPC | 备注 |
-|---|---|---|---|
-| 发送/流式对话、steering、follow-up | `pi/dist/core/agent-session.js` | ✅ | `prompt.disposition` 区分 started/queued/handled |
-| 中止、清空队列、自动重试开关 | 同上 | ✅ | 自动重试**状态**不可读（§1.3-3） |
-| 手动/自动压缩、溢出恢复 | 同上 | ✅ | `compaction_end` 带 token 统计与失败原因 |
-| 模型/思考等级切换与循环 | `pi/dist/core/model-registry.js` 等 | ✅ | `get_available_models` 返回完整 Model |
-| Skills / Commands / 扩展命令 | `pi/dist/core/resources/*` | ⚠️ 元数据 | 名称、描述、来源、路径可达；**正文不可达** |
-| 会话新建 / 按路径切换 / fork / clone / 改名 | `pi/dist/core/agent-session.js` | ✅ | fork 仅限活动分支的用户消息 |
-| 会话列表 / 搜索 / 重命名 / 删除（`/resume` 选择器） | `pi/dist/core/session-manager.js:608`（`listSessionsFromDir`）、`:1489`、`:1504`；UI 为 `pi/dist/modes/interactive/components/session-selector.js` | ❌ | `pi/docs/sessions.md:34`：“The session picker lets you search, rename, and delete sessions.” |
-| 会话导入（保留 ID 与 cwd） | `pi/docs/sessions.md:31`、`/import` | ❌ | `switch_session` 可按路径打开，但语义不同 |
-| 会话树导航（回到更早条目继续/改写） | `pi/dist/core/agent-session.js:3371`（`async navigateTree(targetId, options = {})`）；UI `tree-selector.js` | ❌（只读 `get_tree`） | `pi/docs/sessions.md:36-46` 描述完整交互 |
-| 分支摘要（离开分支时总结） | `pi/docs/compaction.md:169` | ❌（仅由 `navigateTree` 触发） | 无 RPC 时无法主动产生 `BranchSummaryEntry` |
-| HTML 导出 | `pi/dist/core/export-html/` | ✅ | 仅 HTML |
-| JSONL 导出 / share / bug | `/export`、`session-share.js`、`bug-report.js` | ❌ | TUI 专属 |
-| 设置读写（75 键） | `pi/dist/core/settings-manager.js:196`（`SettingsManager`）、`settings-selector.js` | ❌ | 仅 6 个专用 setter |
-| 项目信任（trust）判定与写入 | `pi/dist/core/trust-manager.js`、`trust-selector.js`；`pi/docs/security.md:27-35` | ❌ | 直接决定项目级 settings / `.pi/mcp.json` / 技能是否加载 |
-| 认证状态、登录、登出 | `pi/docs/cli.md:307`（`pi auth ...`）、`oauth-selector.js` | ❌ | `pi auth check --json` 已给出稳定结构 |
-| MCP 服务器管理、OAuth、exposure | `pi/docs/mcp.md:86-103`、`:115`、`:191`；`pi/docs/cli.md:343` | ❌ | 文档明确“these commands work outside a session, so agents can run them through bash” |
-| Packages 安装/列表/更新/changelog | `pi/docs/cli.md:254-299`、`pi/docs/packages.md` | ❌ | CLI 专属 |
-| 工具执行与结果 | `pi/dist/core/tools/*` | ✅ | 事件含 partial result、耗时、错误 |
-| Extension UI（select/confirm/input/editor、notify、setStatus、setWidget、setTitle、editor text） | `pi/dist/core/extensions/*` | ✅ | 完整子协议 |
-| 扩展自定义 TUI 组件（header/footer/custom screen） | `pi/docs/extensions.md`、`tui.md` | ❌ | 组件模型绑定 TUI，桌面端无法等价 |
-| 上下文/token/成本统计 | `agent-session.js` | ✅ | `get_session_stats` + 消息级 `usage` |
-| 主题、快捷键、changelog、reload、scoped-models、llama | `pi/docs/slash-commands.md:11-49` | ❌ | TUI 进程内配置 |
+| Pi 能力 | 官方实现位置 | RPC | 官方替代接入方式（L2） | 备注 / 边界 |
+|---|---|---|---|---|
+| 发送/流式对话、steering、follow-up | `pi/dist/core/agent-session.js` | ✅ | — | `prompt.disposition` 区分 started/queued/handled |
+| 中止、清空队列、自动重试开关 | 同上 | ✅ | — | 自动重试**状态**不可读（§1.3，L3） |
+| 手动/自动压缩、溢出恢复 | 同上 | ✅ | — | `compaction_end` 带 token 统计与失败原因 |
+| 模型/思考等级切换与循环 | `pi/dist/core/model-registry.js` 等 | ✅ | — | `get_available_models` 返回完整 Model |
+| Skills / Commands / 扩展命令 | `pi/dist/core/resources/*` | ⚠️ 元数据 | 按官方资源方式访问（`sourceInfo.path` 仅展示/交给系统打开）；不新增正文 RPC | 名称、描述、来源、路径可达；正文不可达也不自读 |
+| 会话新建 / 按路径切换 / fork / clone / 改名 | `pi/dist/core/agent-session.js` | ✅ | — | fork 仅限活动分支的用户消息 |
+| 会话列表 / 搜索 / 排序 | `SessionManager.list`/`listAll`（`session-manager.d.ts:415`、`:420`）；TUI `session-selector.js` | ❌ | **Extensions API**：`SessionManager.list(cwd)` / `listAll()` | 扩展内可直接 import 该类并调用静态方法（已实测，见 §7.5） |
+| 会话删除 | TUI `session-selector.js:573` | ❌ | 官方仅交互式：`/resume` 选择器删除 | 安全边界见 §5 G2；无公开 API |
+| 会话导入（保留 ID 与 cwd） | `pi/docs/sessions.md:31`、`/import` | ❌ | 交互式 `/import` 或 SDK | `switch_session` 语义不同 |
+| 会话树导航（回到更早条目继续/改写） | `ctx.navigateTree`（`types.d.ts:332`）、`agent-session.d.ts:896` | ❌（只读 `get_tree`） | **Extensions API**：`ctx.navigateTree(targetId, options)` | 交互描述见 `pi/docs/sessions.md:36-46` |
+| 分支摘要 | `pi/docs/compaction.md:169` | ❌ | 由 `navigateTree` 触发 | 无 RPC 时不能主动产生 `BranchSummaryEntry` |
+| HTML 导出 | `pi/dist/core/export-html/` | ✅ | — | 仅 HTML |
+| JSONL 导出 | 交互式 `/export`（`slash-commands.md:38`） | ❌ | 官方 `/export`（TUI） | 客户端自行拼 JSONL 属重复实现，不做 |
+| 设置读写（75 键） | `SettingsManager`（`settings-manager.d.ts`）、`settings-selector.js` | ❌ | 读：Extensions API `pi.getSettings()`（合并后生效值）；写：仅 TUI `/settings`；`pi config` 只覆盖 package 资源开关（`cli.md:269`） | `pi.getSettings()` 只读，不含编辑入口 |
+| 项目信任（判定与写入） | `trust-manager.js`、`trust-selector.js`；`security.md:27-35` | ❌ | 判定：`ctx.isProjectTrusted()`；持久化：`/trust` 或 `-a/-na` | 客户端不写信任库 |
+| 认证状态、登录/登出 | `cli.md:307-341`、`oauth-selector.js` | ❌ | `pi auth check --json`；`pi auth login\|logout` | 登录为交互流程，无法在长连接内完成 |
+| MCP 服务器管理、OAuth、exposure | `pi/docs/mcp.md:86-103`、`:115`、`:191`；`cli.md:343-356` | ❌ | 连接状态 `pi mcp list --json`；已注册配置 `pi.getMcpServers()`；增删/授权 `pi mcp add\|remove\|login\|logout`；TUI `/mcp` | 这些 CLI 可在会话外经 bash 运行；`getMcpServers()` 不含连接状态 |
+| Packages 安装/列表/更新/changelog | `cli.md:254-299`、`pi/docs/packages.md` | ❌ | `pi install` / `pi list` / `pi remove` / `pi update` | 自更新有风险，需用户确认 |
+| 工具执行与结果 | `pi/dist/core/tools/*` | ✅ | — | 事件含 partial result、耗时、错误 |
+| Extension UI（select/confirm/input/editor、notify、setStatus、setWidget、setTitle、editor text） | `pi/dist/core/extensions/*` | ✅ | — | 完整子协议 |
+| 扩展自定义 TUI 组件（header/footer/custom screen） | `pi/docs/extensions.md`、`tui.md` | ❌ | 无（官方替代为 Extension UI 的 dialog/notify） | 组件模型绑定 TUI |
+| 上下文/token/成本统计 | `agent-session.js` | ✅ | — | `get_session_stats` + 消息级 `usage` |
+| 主题、快捷键、changelog、reload、scoped-models、llama | `pi/docs/slash-commands.md:11-49` | ❌ | 桌面端本地实现（主题/键位）；其余不接 | 非核心 |
 
 ---
 
@@ -113,242 +145,271 @@
 
 客户端已调用 33 条命令中的 32 条（`follow_up` 由 `prompt{streamingBehavior:"followUp"}` 等价覆盖），事件侧已处理 `agent_start/end`、`agent_settled`、`turn_*`、`message_*`、`tool_execution_*`、`queue_update`、`entry_appended`、`session_info_changed`、`thinking_level_changed`、`compaction_*`、`auto_retry_*`、`summarization_retry_*`、`bash_execution_update`、`extension_error`、`extension_ui_request`。
 
-| 功能 | 状态 | 依据（本仓库） |
+状态口径（四类，互斥）：
+
+- **已实现**：客户端已有完整接入。
+- **官方方式可实现，尚未接入**：存在 L2 官方入口，客户端尚未实现。
+- **官方方式存在，但不适合当前 UI**：入口只有交互式 TUI，或与桌面交互模型冲突。
+- **暂不支持**：L3，无官方受支持方式；不做替代实现。
+
+| 功能 | 状态 | 依据（本仓库 / 官方） |
 |---|---|---|
-| 流式对话、思考块、工具卡片、markdown | 已支持 | `src/app/transport.rs`、`src/model/message.rs`、`src/app/cards.rs` |
-| 队列（steer / follow-up）、`!command` 直跑 bash | 已支持 | `src/app/actions.rs:166`（prompt）、`:199`（bash） |
-| 中止、清空队列、自动重试中止 | 已支持 | `src/app/transport.rs:571`、`:704`、`src/app/actions.rs:45` |
-| 模型/思考选择与循环 | 已支持 | `src/app/dialogs.rs:374`、`:447`；`src/app/actions.rs:52-56` |
-| 压缩（手动/自动）、token/成本/上下文 | 已支持 | `src/app/dialogs.rs:497`；`src/app/transport.rs:55-56` |
-| 新建（可带父会话）、按路径切换、fork、clone、改名 | 已支持 | `src/app/actions.rs:34`、`:277-279`、`src/app/dialogs.rs:867`、`:908`、`:658` |
-| HTML 导出 | 已支持 | `src/app/dialogs.rs:739`；`src/app/transport.rs:772` |
-| 树/条目浏览（只读） | 已支持 | `src/app/transport.rs:452`、`:478`；`src/app/panes.rs:934` |
-| Skills/Commands 列表（元数据） | 已支持 | `src/model/skills.rs`、`src/app/dialogs.rs`（About 技能面板） |
-| 会话列表 / 最近会话 / 搜索 / 删除 | **未支持** | `src/app/panes.rs:275` 明确注释“pi exposes `switch_session`/`new_session` but no session list” |
-| 设置读取/编辑 | **未支持** | 仅使用 `get_state` 暴露的 6 个开关 |
-| 项目信任 | **未支持** | 无入口 |
-| 认证/登录 | **未支持** | 无入口 |
-| MCP 状态与管理 | **未支持** | 无入口；About 面板已删除 MCP 区 |
-| Packages / Pi 版本 | **未支持** | About 面板显式声明“protocol does not expose them” |
-| 树跳转、分支摘要 | **未支持** | 只能 fork 到新会话 |
-| 技能正文查看 | **未支持** | 1e014b2 删除了本地读取正文的实现（无 RPC 依据） |
+| 流式对话、思考块、工具卡片、markdown | 已实现 | `src/app/transport.rs`、`src/model/message.rs`、`src/app/cards.rs` |
+| 队列（steer / follow-up）、`!command` 直跑 bash | 已实现 | `src/app/actions.rs:166`（prompt）、`:199`（bash） |
+| 中止、清空队列、自动重试中止 | 已实现 | `src/app/transport.rs:571`、`:704`、`src/app/actions.rs:45` |
+| 模型/思考选择与循环 | 已实现 | `src/app/dialogs.rs:374`、`:447`；`src/app/actions.rs:52-56` |
+| 压缩（手动/自动）、token/成本/上下文 | 已实现 | `src/app/dialogs.rs:497`；`src/app/transport.rs:55-56` |
+| 新建（可带父会话）、按路径切换、fork、clone、改名 | 已实现 | `src/app/actions.rs:34`、`:277-279`、`src/app/dialogs.rs:867`、`:908`、`:658` |
+| 队列模式、自动压缩/重试开关（状态以 `get_state` 为准） | 已实现 | `src/app/actions.rs:280-305`；`src/app/transport.rs:766-785` |
+| HTML 导出 | 已实现 | `src/app/dialogs.rs:739`；`src/app/transport.rs:772` |
+| 树/条目浏览（只读） | 已实现 | `src/app/transport.rs:452`、`:478`；`src/app/panes.rs:934` |
+| Skills/Commands 列表（元数据） | 已实现 | `src/model/skills.rs`、`src/app/dialogs.rs`（About 技能面板） |
+| 会话列表 / 最近会话 / 搜索 | 已实现 | 桥扩展 `pi-gpui:sessions` → `SessionManager.listAll(getSessionDir())`（`session-manager.d.ts:415`、`:420`）；`src/app/actions.rs:440`、`src/app/panes.rs:196` |
+| `cwd` 跟随会话 | 已实现 | 桥扩展 `ctx.sessionManager.getCwd()` 随回传下发（`session-manager.d.ts:178`、`:250`）；`src/app/actions.rs:440` |
+| 项目信任判定 | 已实现 | 桥扩展 `ctx.isProjectTrusted()` → About `Project trusted`（`types.d.ts:263`；`src/app/dialogs.rs:231`） |
+| 认证状态 | 已实现 | CLI `pi auth check --provider <p> --json`（`cli.md:321-336`；`src/cli.rs:19`、`src/model/cli.rs:116`） |
+| MCP 状态（列表/工具/错误） | 已实现 | CLI `pi mcp list --json`（`cli.md:352`；`src/model/cli.rs:103`）＋ `pi.getMcpServers()` 兜底 |
+| Pi 版本 / packages 列表 | 已实现 | `pi --version`（`cli.md:249`；`src/model/cli.rs:93`）＋ 桥扩展 `pi.getSettings().packages`（不解析 `pi list` 文本） |
+| 树跳转（同文件内回退/继续） | 官方方式可实现，尚未接入 | `ctx.navigateTree()`（`types.d.ts:332`） |
+| 会话删除 | 官方方式存在，但不适合当前 UI | 仅 `/resume` 选择器（`sessions.md:34`）；无公开 API |
+| 会话导入 | 官方方式存在，但不适合当前 UI | 仅 `/import`（`sessions.md:31`） |
+| JSONL 导出 | 官方方式存在，但不适合当前 UI | 仅 `/export`（`slash-commands.md:38`） |
+| Settings 只读（当前生效值） | 已实现 | 桥扩展 `pi.getSettings()` → About `SETTINGS (n)`（`src/app/dialogs.rs:356`） |
+| Settings 编辑与 `pi config` 资源开关 | 官方方式存在，但不适合当前 UI | 编辑仅 TUI `/settings`；`pi config` 是 TUI 选择器且只覆盖 package 资源开关 |
+| 项目信任写入 | 官方方式存在，但不适合当前 UI | 仅 `/trust` 或 `-a/-na` |
+| 认证登录/登出 | 官方方式存在，但不适合当前 UI | `pi auth login\|logout` 需交互终端 |
+| MCP 增删/OAuth | 官方方式存在，但不适合当前 UI | `pi mcp add\|remove\|login\|logout`、TUI `/mcp` |
+| 包安装/更新 | 官方方式存在，但不适合当前 UI | `pi install/remove/update`（写配置 + 自更新风险） |
+| `autoRetryEnabled` 状态 | 暂不支持 | 无确认的读取接口（§4 G4）；不推测 |
+| 技能正文查看 | 暂不支持 | G13 结论：不新增 `read_command`，也不自读文件 |
+| `/share`、`/bug` | 暂不支持（非核心） | 仅 TUI |
+| 主题/快捷键/changelog/reload/scoped-models/llama | 暂不支持（非核心） | TUI 进程内配置；桌面端本地实现主题与键位 |
 
 绕行检查：`src/` 中已无 `std::fs` 读取 Pi 数据的行为，唯一文件访问是图片加载（`src/app/platform.rs`）与日志；`get_commands` 的 `sourceInfo.path` 只用于展示，不再读取正文。✅ 当前无“绕过 RPC”的实现。
 
 ---
 
-## 4. 必要但 RPC 未暴露的能力（分级）
+## 4. 能力归类（三层判断结果）
 
-| 编号 | 能力 | 级别 | 分级理由 |
-|---|---|---|---|
-| G1 | `list_sessions`（跨项目会话列表/搜索/排序） | **P0** | 没有它就等于没有会话管理：启动后恢复历史必须手输 `.jsonl` 绝对路径，桌面客户端的主要入口（“继续上次工作”）不可用 |
-| G2 | `delete_session` | P1 | 会话选择器的标准动作（`pi/docs/sessions.md:34`）；缺失导致历史只增不减，但可绕过（手动删文件=禁止，故实际不可绕过） |
-| G3 | `get_settings`（有效配置只读快照） | P1 | UI 无法解释行为（为什么没自动重试、为什么工具被禁、压缩阈值多少）；75 个键里只有 6 个可通过专用命令读写 |
-| G4 | `get_state.autoRetryEnabled` | P1 | 已有 `set_auto_retry` 却无读回，开关状态只能靠本地猜测，重连后必错 |
-| G5 | `get_state.cwd` | P1 | `switch_session` 可打开**其他目录**的会话（`pi/docs/sessions.md:21`），客户端 cwd 若不跟随，图片相对路径、`!command` 与新建会话全部错位 |
-| G6 | 项目信任查询/写入 | P1 | 未信任项目的 `.pi/mcp.json`、项目 settings、项目技能**静默不加载**（`pi/docs/security.md:27-35`、`mcp.md:32`、`skills.md:65`），桌面端会表现为“功能莫名消失”且无解释、无修复入口 |
-| G7 | 认证状态 + 登录/登出 | P1 | 未认证时所有 prompt 失败，桌面端既不能显示“哪个 provider 已就绪”，也不能发起 OAuth，只能让用户去终端 |
-| G8 | `get_mcp_servers`（列表 + 连接状态 + 工具） | P1 | MCP 工具是 Pi 的主要扩展面；无法显示连接/错误状态时，工具缺失无法归因（TUI `/mcp` 可看） |
-| G9 | `set_mcp_server`（启用/禁用/exposure）与 MCP OAuth | P2 | 配置变更频率低，可先只读；但“本项目禁用某服务器”是 TUI 已有能力 |
-| G10 | `navigate_tree` + 分支摘要 | P2 | `/tree` 的“回到旧条目继续/改写”是 Pi 的核心编辑模型；桌面端目前只能用 fork 新建会话近似（丢同文件分支与分支摘要） |
-| G11 | Pi 版本 + packages 列表 | P2 | About/诊断需要；“版本未知”会让用户无法判断技能/扩展是否生效 |
-| G12 | `export_session{format:"jsonl"}` | P2 | HTML 无法再导入；JSONL 是唯一可回灌格式 |
-| G13 | 命令/技能正文 `read_command` | P2 | 桌面端“查看技能内容”是自然需求；当前无 RPC 依据，只能不支持 |
-| G14 | `import_session` | P3 | `switch_session` 已能打开任意路径，import 的差异仅在“保留 ID 与 cwd 登记” |
-| G15 | 包安装/更新/`update --models` | P3 | 属于低频运维，CLI 足够，且涉及自更新风险 |
-| G16 | `/share` 上传会话 | P3 | 依赖官方托管服务与隐私决策，桌面端不宜默认提供 |
-| G17 | 主题/快捷键/changelog/reload/scoped-models 配置 | P3 | 桌面客户端的主题与快捷键应本地实现，无需同步 TUI 配置 |
-| G18 | 扩展自定义 TUI 组件（header/footer/custom screen） | P3 | 组件模型绑定终端渲染，桌面端无法等价，扩展应回退到 dialog/notify |
-| G19 | 累计修改文件、bug report、`/llama` | P3 | 前者可由工具卡片推导，后两者价值/场景极低 |
+不再按“RPC 缺口优先级”分级。每项只回答：走哪条官方通道，或是否暂不支持。
 
----
-
-## 5. 关键缺口的证据与建议 RPC 形态
-
-> 原则：只描述“官方应新增什么”，不设计替代协议，不建议客户端读文件/调内部模块。
-
-### G1 会话列表（P0）
-
-- Pi 依据：`pi/dist/core/session-manager.js:608 async function listSessionsFromDir(dir, onProgress, signal)`，`:1489`/`:1504` 已有跨目录聚合与排序；TUI `session-selector.js` 在其上实现搜索/排序/命名筛选。
-- 缺失：RPC 无任何会话枚举入口，`get_state` 只给当前 `sessionFile`/`sessionId`。
-- 建议：
-
-```json
-{"type":"list_sessions","allProjects":true,"query":"auth","sort":"modified","limit":50,"namedOnly":false}
-{"type":"response","command":"list_sessions","success":true,
- "data":{"sessions":[{"path":"/…/x.jsonl","id":"…","name":"…?","cwd":"/repo",
-   "createdAt":"…","modifiedAt":"…","messageCount":42,
-   "firstUserMessage":"…?","parentSession":"…?"}]}}
-```
-
-建议附带 `sessions_changed` 事件（新建/删除/改名后推送），避免轮询。
-
-- 不改 Pi 时能否实现：**不能**。扫描 `~/.pi/agent/sessions` 属读取 Pi 内部存储，已被架构约束禁止；`switch_session` 需要预先知道路径，不能枚举。
-- 结论：**必须由官方提供**，否则明确“不支持最近会话”。
-
-### G2 会话删除（P1）
-
-- Pi 依据：`pi/docs/sessions.md:34`；TUI 删除走 `session-manager` 的删除路径。
-- 建议：`{"type":"delete_session","sessionPath":"…"}` → `{"deleted":true}`；同路径若为当前会话应返回错误（由客户端先 `new_session`）。
-- 不改 Pi：无法实现（删除文件=写 Pi 存储）。
-- 结论：**需官方**；未提供前 UI 明确灰置。
-
-### G3/G4 设置读取与 `autoRetryEnabled`（P1）
-
-- Pi 依据：`pi/dist/core/settings-manager.js:196 export class SettingsManager`；`pi/docs/settings.md` 列 75 个键，其中 `defaultProjectTrust` 等只能写在 agent 目录；TUI 由 `settings-selector.js` 呈现。
-- 缺失：RPC 只有 6 个专用 setter，没有任何读接口；`get_state` 有 `autoCompactionEnabled` 却无 `autoRetryEnabled`（`pi/docs/rpc-commands.md:155-183`）。
-- 建议：
-  - `get_state` 增补 `autoRetryEnabled`、`cwd`（G5）。
-  - 新增 `get_settings {scope?:"effective"}` → 合并后的有效配置（密钥类字段脱敏）+ `settings_changed` 事件。
-  - 写入优先做窄接口（如 `set_setting {key,value,scope:"user"|"project"}`），权限与信任校验由 Pi 执行。
-- 不改 Pi：**不能**（settings.json 属 Pi 内部配置，读取即违规）。
-- 结论：**需官方**；在此之前 About 面板保持“只显示 RPC 事实”。
-
-### G5 `get_state.cwd`（P1）
-
-- Pi 依据：`pi/docs/sessions.md:21` 明确 `/resume`、`/import`、`--session` 会切到**会话自己的工作目录**。
-- 影响：客户端 `cwd` 仅在启动时确定；`switch_session` 到其他目录的会话后，图片附件相对路径、`!command`、新会话目录都可能错。
-- 建议：`get_state` 增 `cwd`（以及可选的 `sessionDir`、`projectTrusted`）。
-- 不改 Pi：可用 `pi --mode rpc` 启动参数控制初始 cwd，但切换后的真实 cwd 无法获知 → **不能**。结论：**需官方**（字段级，成本极低，收益高）。
-
-### G6 项目信任（P1）
-
-- Pi 依据：`pi/dist/core/trust-manager.js`；`pi/docs/security.md:27`“Understand project trust”、`:35`“Resources protected by project trust”；`pi/docs/mcp.md:32` 项目 MCP 配置仅在信任后读取；`pi/docs/skills.md:65` 项目技能同理；TUI 有 `/trust` 与 `trust-selector.js`。
-- 缺失：无查询、无写入；桌面端打开新项目时若被判定为“ask”，项目级能力全部缺席且无从解释。
-- 建议：
-
-```json
-{"type":"get_project_trust","cwd":"/repo"}  // → {"trusted":false,"decision":"ask","protected":["settings","mcp","skills"]}
-{"type":"set_project_trust","cwd":"/repo","decision":"always"}   // decision: always|never|ask
-```
-
-- 不改 Pi：**不能**（信任库属 Pi 存储）。
-- 结论：**需官方**；这是“桌面端看起来坏了”的第一大来源。
-
-### G7 认证（P1 状态 / P2 登录）
-
-- Pi 依据：`pi/docs/cli.md:307` 起 `pi auth check|print-api-key|print-bearer-token`，`auth check --json` 已定义 `ready|not_ready|invalid`；TUI `oauth-selector.js`。
-- 建议：
-  - `list_auth` → `[{provider, method:"oauth"|"apiKey"|"env", status:"ready"|"not_ready"|"invalid"}]`（**绝不返回密钥**）。
-  - `login {provider}` → 事件 `auth_url{url}` / `auth_device_code{code,url}` / `auth_complete{ok,error?}`；`logout {provider}`。
-- 不改 Pi：状态不可读（auth.json 禁止读取），登录需要写凭据 → **不能**。
-- 结论：状态**需官方**；登录流程可作为 P2 后续。
-
-### G8/G9 MCP（P1 状态 / P2 控制）
-
-- Pi 依据：`pi/docs/mcp.md:86-103`（inspect/change server）、`:191`（OAuth）、`:191` 起 exposure；`pi/docs/cli.md:343` 的 `pi mcp list --json` 已给出“状态+工具+错误”的稳定结构；TUI `/mcp`。
-- 建议：
-
-```json
-{"type":"get_mcp_servers"}
-// → {"servers":[{"name":"fs","scope":"user","transport":"stdio|http","enabled":true,
-//     "exposure":"all|…","status":"connected|disconnected|error",
-//     "tools":[{"name":"read_file","description":"…"}],"error":"…?","oauth":{"loggedIn":true}}]}
-{"type":"set_mcp_server","name":"fs","enabled":false,"scope":"project"}
-{"type":"login_mcp","name":"fs"} / {"type":"logout_mcp","name":"fs"}
-```
-
-外加 `mcp_status_changed` 事件。
-- 不改 Pi：`mcp.json` 读取与 OAuth 凭据写入均属 Pi 存储 → **不能**。
-- 结论：状态**需官方（P1）**；控制可延后（P2）。
-
-### G10 树跳转 + 分支摘要（P2）
-
-- Pi 依据：`pi/dist/core/agent-session.js:3371 async navigateTree(targetId, options = {})`；`pi/docs/sessions.md:36-46`；分支摘要见 `pi/docs/compaction.md:169`。
-- 建议：`{"type":"navigate_tree","entryId":"…","summarize":true,"customInstructions":"…"}` → `{cancelled}`，并复用 `entry_appended` 或新增 `branch_summary` 事件。
-- 不改 Pi：`get_tree` 只读，无法移动 leaf；`fork` 会新建会话，语义不同 → **不能**（fork 可作降级体验）。
-- 结论：**需官方**；未提供前 UI 明示“仅浏览，编辑请用 Fork”。
-
-### G11 版本与 packages（P2）
-
-- Pi 依据：`pi/docs/cli.md:254` §Package commands（`pi list`、`pi install`、`pi update --extensions`）、`pi/docs/packages.md:7-33`。
-- 建议：`get_runtime_info` → `{version, installPath?, packages:[{source,name,version,scope,resources}]}`。
-- 不改 Pi：版本与包清单在 `package.json`/settings 中 → **不能**。
-- 结论：**需官方**（只读即可满足 About/诊断）。
-
-### G12 JSONL 导出（P2）
-
-- 建议：把 `export_html` 泛化为 `export_session {format:"html"|"jsonl", outputPath?}`（保留 `export_html` 兼容）。
-- 不改 Pi：会话正文由 `get_entries` 可得，理论上客户端可自行拼 JSONL，但那等于**自行实现会话格式**，违反“不重复实现 Pi”约束 → 归为需官方。
-
-### G13 命令正文（P2）
-
-- 依据：`get_commands` 只返回 `sourceInfo.path`（`pi/docs/rpc-commands.md:788`）。
-- 建议：`read_command {name}` → `{content, path, baseDir}`，仅限已发现的命令/技能，路径必须落在报告的 `baseDir` 内。
-- 不改 Pi：读取 `SKILL.md` 属读 Pi 资源 → **不能**（本轮已因此删除本地正文读取）。
-- 结论：**需官方**，否则“技能详情”永久不支持。
+| 编号 | 能力 | 层级 | 官方接入方式 | GPUI 处置 |
+|---|---|---|---|---|
+| G1 | 会话列表 / 搜索 / 排序 | L2 | Extensions API `SessionManager.list()` / `listAll()`（`session-manager.d.ts:415`、`:420-421`） | 接入官方扩展；不新增 `list_sessions` |
+| G2 | 会话删除 | L2（仅 TUI） | `/resume` 选择器删除（`sessions.md:34`）；拒绝删除当前会话，优先移入回收站，否则永久删除且需确认（`session-selector.js:344`、`:573-600`） | 暂不支持；不自行删文件 |
+| G3 | Settings | L2（只读经扩展）/L2（写入仅 TUI） | 读 `pi.getSettings()`（Extensions API，已实测）；写仅 TUI `/settings`；`pi config` 只覆盖 package 资源开关（`cli.md:269`） | 只读接入；写入暂不支持 |
+| G4 | `autoRetryEnabled` | L3 | 无确认读取接口 | 暂不支持；不推测、不乐观更新（§7.2 唯一接口需求） |
+| G5 | `cwd` | L2 | `ctx.sessionManager.getCwd()`（`d.ts:250`）；或官方 RPC `bash` | 接入扩展或 bash 读取，不做本地推断 |
+| G6 | 项目信任 | L2 | 查询 `ctx.isProjectTrusted()`（`types.d.ts:263`）；持久化 `/trust`、`-a/-na` | 只读接入；写入暂不支持 |
+| G7 | 认证 | L2 | `pi auth check --json`；`pi auth login\|logout`（交互） | 状态可接入；登录/登出暂不支持 |
+| G8 | MCP 状态 | L2 | 连接状态 `pi mcp list --json`（`cli.md:352`）；注册配置 `pi.getMcpServers()`（已实测） | 接入 CLI/扩展只读 |
+| G9 | MCP 控制 / OAuth | L2 | `pi mcp add\|remove\|login\|logout`（`cli.md:343-356`） | 暂不支持（写配置 + OAuth 属交互） |
+| G10 | 会话树跳转 + 分支摘要 | L2 | `ctx.navigateTree()`（`types.d.ts:332`） | 接入官方扩展；不新增 `navigate_tree` |
+| G11 | Pi 版本 / Packages | L2 | `pi --version`（`cli.md:249`）、`pi list`（`:267`）或 `pi.getSettings().packages`（已实测） | 接入 CLI/扩展 |
+| G12 | JSONL 导出 | L2（仅 TUI） | `/export`（`slash-commands.md:38`） | 暂不支持；不自行拼 JSONL |
+| G13 | 命令/技能正文 | L3 | 无受支持的正文接口 | 保持元数据 + 路径；不新增 `read_command` |
+| G14 | 会话导入 | L2（仅 TUI） | `/import`（`sessions.md:31`）或 SDK | 暂不支持；不自建导入 |
+| G15 | 包安装/更新 | L2 | `pi install` / `pi remove` / `pi update`（`cli.md:254-299`） | 暂不支持（用户显式确认后可后续接入） |
+| G16 | `/share` | L3（非核心） | 仅 TUI，依赖官方托管与隐私授权 | 暂不支持 |
+| G17 | 主题/快捷键/changelog/reload/scoped-models | L3（非核心） | TUI 进程内配置 | 桌面端本地实现主题/键位，其余不接 |
+| G18 | 扩展自定义 TUI 组件 | L3（非核心） | 官方替代为 Extension UI dialog/notify | 不支持，扩展应回退到 Extension UI |
+| G19 | 累计修改文件 / `/bug` / `/llama` | L3（非核心） | 无受支持方式 | 暂不支持 |
 
 ---
 
-## 6. 不建议实现的能力（及理由）
+## 5. 接入路径与证据
 
-| 能力 | 结论 | 理由 |
+> 原则：本节只写“走哪条官方通道、边界在哪、当前是否已接入”，不再为已有替代方式的能力设计新 RPC。
+
+### G1 会话列表（L2 · Extensions API）
+
+- 官方入口：`pi/dist/core/session-manager.d.ts:415` `static list(cwd, sessionDir?, onProgress?, signal?)`，`:420-421` `static listAll(...)`；TUI `session-selector.js` 在其上做搜索/排序/命名筛选。
+- 接入方式：由 Pi 官方扩展在 Runtime 内枚举，客户端通过 RPC 触发扩展命令（`get_commands` 发现 → `prompt` 执行）并展示结果；不扫描 `~/.pi/agent/sessions`。
+- 边界：会话目录由 Pi 决定，客户端不拼接路径；不得把 `list()` 的结果缓存成第二套会话库。
+- 状态：**已验证（1.7.0 实测）**。扩展可 `import { SessionManager } from "@earendil-works/pi-coding-agent"` 并调用静态 `list`/`listAll`（`ctx.sessionManager` 仍是 `ReadonlySessionManager`，但不影响调用静态方法）；`list()` 无参读的是默认 sessions 根、不认进程的 `--session-dir`，必须显式传 `ctx.sessionManager.getSessionDir()`。实测字段：`path,id,cwd,created,modified,messageCount,firstMessage,allMessagesText`。
+
+### G2 会话删除（L2 · 仅 TUI，暂不支持）
+
+- 官方入口：`pi/docs/sessions.md:34`；实现 `session-selector.js:573 deleteSessionFile`。
+- 安全边界（官方实现即如此）：
+  1. 拒绝删除**当前活动会话**（`:344` “Cannot delete the currently active session”）；
+  2. 优先用系统 `trash` 命令移入回收站，失败才 `unlink` 永久删除（`:573-600`）；
+  3. 删除前必须二次确认（`:459` 起）。
+- 状态：无公开 API，仅交互式入口。客户端**不实现**，不提供“删除会话文件”的绕行；UI 需明确说明需在 TUI `/resume` 中操作。
+
+### G3 Settings（L2 · 读经扩展 / 写仅 TUI）
+
+- 官方入口：读 → Extensions API `pi.getSettings()`（合并后的生效设置）；写 → 仅 TUI `/settings`（`slash-commands.md:11`）；`pi config [--local]`（`pi/docs/cli.md:269-271`）只是 package 资源开关的交互式选择器；其余 6 个键由专用 RPC 覆盖。
+- 接入方式：桌面端只做**只读展示**（`pi.getSettings()`），写入不接入；`pi config` 无法脚本化（实测是 TUI 选择器 + `process.exit`）。不得自建 settings.json 读写层。
+- 状态：`pi.getSettings()` **已验证（1.7.0 实测）**；`pi config` 覆盖范围**已验证**＝仅 package 资源开关（不覆盖 75 键）。
+
+### G4 `autoRetryEnabled`（L3 · 唯一接口需求）
+
+- 现状：`get_state` 不含该字段（`rpc-mode.js:365-381` 逐字段核对）；`set_auto_retry` 存在，读写不对称。
+- 处置：**不推测**（不假设它等于某个 settings 键），不做乐观更新；UI 不显示“自动重试已开启”的猜测值，仅在 `auto_retry_start/end` 事件发生时报告事实。
+- 需官方提供：`get_state` 增补 `autoRetryEnabled`（§7.2）。
+
+### G5 `cwd`（L2）
+
+- 官方入口：`ReadonlySessionManager` 含 `getCwd()`（`session-manager.d.ts:178`，实现 `:250`）；`pi/docs/sessions.md:21` 说明 `/resume`、`/import`、`--session` 会切到会话自己的工作目录。
+- 接入方式：扩展内 `ctx.sessionManager.getCwd()`；或官方 RPC `bash` 执行 `pwd`（建议带 `excludeFromContext:true`，避免污染上下文）。
+- 边界：不得用“打开时的 cwd”推断切换后的 cwd。
+- 状态：API **已验证（1.7.0 实测）**：切到某个真实会话文件后，扩展命令内的 `ctx.cwd` 与 `getCwd()` **立即**变为该会话 header 记录的 cwd（`session-start` 之前即可读）。注意 `switch_session` 指向不存在的路径时会静默按旧 cwd 新建内存会话，且会话文件要等首条 user/assistant 消息才落盘（`session-manager.js:800-806`）。
+
+### G6 项目信任（L2）
+
+- 官方入口：查询 `ctx.isProjectTrusted()`（`types.d.ts:263`）；持久化 `/trust`（`security.md:27-35`）、启动参数 `-a/--approve`、`-na/--no-approve`（`cli.md:242-246`）。
+- 接入方式：只读接入用于解释“为什么项目级技能/MCP/settings 没加载”；写入仍必须走官方 `/trust` 或启动参数，客户端不写信任库。
+- 状态：**已验证（1.7.0 实测）**：含 `.pi/settings.json` 的项目在 RPC（无 UI）下默认 `false`，`-a` → `true`，`-na` → `false`。另外**不含信任资源**的项目默认就是 `true`（`project-trust.js:22`），因此“trusted=true”不能推出“项目含项目级配置”。
+
+### G7 认证（L2）
+
+- 官方入口：`pi auth check --provider <p> --json`（`cli.md:321-336`，退出码 0/1/2 对应 `ready`/`not_ready`/`invalid`）；`pi auth login\|logout <provider>`（交互，`--api-key`/`--no-browser`）。
+- 接入方式：状态经官方 CLI 只读；登录/登出属交互流程，桌面端**不代跑**，只提示用户去终端执行。
+- 交互限制：OAuth 需浏览器/设备码与终端提示，长连接 RPC 内无对应子协议；`print-api-key`/`print-bearer-token` 会输出密钥，**禁止**在 UI 中调用或回显。
+- 状态：**已验证（1.7.0 实测）**：`ready` → `{"status":"ready","provider":"opencode-go","authType":"api_key"}`（exit 0）；`not_ready` → `{"status":"not_ready","provider":"anthropic","reason":"credentials_not_configured"}`（exit 1）；`--model <id>` → `{"status":"invalid","provider":"<该 model 串>","reason":"invalid_state"}`（exit 2，此时 `provider` 字段装的是 model 串，不要复用）。
+
+### G8 / G9 MCP（L2）
+
+- 官方入口：`pi mcp list [--json]`（`cli.md:352`：连接所有已启用服务器并输出状态、工具与错误；配置无效或已启用服务器未连接时退出码 1）；`pi mcp add\|remove\|login\|logout`（`:343-356`，`--local/-l` 写项目级 `.pi/mcp.json`、`--exposure <mode>`）；TUI `/mcp`。
+- 接入方式：状态只读接入；增删/OAuth 暂不接入（写配置 + 交互授权）。
+- 边界：不得直接解析 `mcp.json`；项目级配置受信任门控（`mcp.md:32`）。
+- 状态：**已验证（1.7.0 实测）**：`{"servers":[{"name","scope","source","enabled","exposure","transport","state","tools","error?"}],"errors":[]}`，exit 0；项目未信任时额外带 `note`（说明 `.pi/mcp.json` 被忽略）；子命令**不接受** `-a/-na`。`pi.getMcpServers()` 只给已注册配置、无连接状态，不能替代 `pi mcp list --json`。
+
+### G10 会话树跳转（L2 · Extensions API）
+
+- 官方入口：`ctx.navigateTree(targetId, options?)`（`types.d.ts:332`；`agent-session.d.ts:896`），分支摘要由该调用触发（`compaction.md:169`），交互语义见 `sessions.md:36-46`。
+- 接入方式：官方扩展封装命令，客户端通过 RPC 触发；`get_tree` 继续用于只读渲染。
+- 边界：不自行移动 leaf、不自行生成 `BranchSummaryEntry`。
+- 状态：**已验证（1.7.0 实测）**：`await ctx.navigateTree("t0000003", {summarize:false, label:"probe-label"})` 解析为 `{cancelled:false}`，leaf 随之移动；目标不存在时 reject（`Entry t0000003 not found`）。注意 `label` 会**追加一条 `{"type":"label","targetId","label"}` 条目并成为新 leaf**（不是停在目标 id 上）。
+
+### G11 版本与 Packages（L2）
+
+- 官方入口：`pi --version` / `-v`（`cli.md:249`）、`pi list`（`:267`）。
+- 接入方式：经官方 CLI 只读获取，用于 About/诊断。
+- 边界：不读 `package.json`、不读 install 目录清单。
+- 状态：**已验证（1.7.0 实测）**：`pi list` 无机器可读模式（只有 `-a/-na`，输出为 `npm:<pkg>` + 解析后路径的文本）；结构化来源改用扩展 `pi.getSettings().packages`（实测返回 `["npm:pi-web-access","npm:pi-cc-extensions","npm:billion-context","npm:pi-mcp-extension"]`，只有 source、无路径/版本）。
+
+### G12 JSONL 导出（L2 · 仅 TUI，暂不支持）
+
+- 官方入口：`/export`（`slash-commands.md:38`，HTML 或 JSONL）。
+- 处置：不接入；客户端不自行序列化 JSONL（会重复实现会话格式）。HTML 导出继续用 `export_html`。
+- 状态：仅交互式入口。
+
+### G13 命令/技能正文（L3）
+
+- 现状：`get_commands` 只给 `sourceInfo.path`（`rpc-commands.md:788`）。
+- 处置：**不新增 `read_command`**，也不读 `SKILL.md`；About 面板展示 name · scope · path，正文查看归为暂不支持。
+- 理由：读正文属访问 Pi 资源，需官方受支持方式；当前无该方式。
+
+### G14 导入（L2 · 仅 TUI，暂不支持）
+
+- 官方入口：`/import`（`sessions.md:31`）或 SDK。
+- 处置：不自行实现导入；`switch_session` 继续用于按路径打开。
+- 状态：仅交互式入口 / SDK。
+
+### G15 包管理（L2，暂不支持）
+
+- 官方入口：`pi install\|remove\|uninstall\|update`（`cli.md:254-299`）。
+- 处置：暂不接入；自更新与写配置需要用户显式确认，后续若接入必须逐次确认。
+
+### G16–G19 非核心
+
+- `/share`（L3）、`/bug`（L3）、主题/快捷键/changelog/reload/scoped-models/llama（L3 非核心）、扩展自定义 TUI 组件（L3，官方替代为 Extension UI）：均不接入，理由见 §2 与 §4。
+
+---
+
+## 6. 禁止事项与边界
+
+| 事项 | 结论 | 理由 |
 |---|---|---|
-| 扩展自定义 TUI 组件（header/footer/custom screen） | 明确不支持 | 组件模型是终端渲染（`pi/docs/tui.md`），桌面端等价物不存在；扩展应使用 `select/confirm/input/editor/notify/setWidget` |
-| 主题、快捷键的 Pi 配置同步 | 明确不支持 | 桌面端主题/快捷键属客户端本地状态，不应成为第二套 Pi 配置 |
-| `/changelog`、`/reload`、`/hotkeys` | 不建议 RPC 化 | 桌面端“重启应用/打开帮助”即可覆盖；`/reload` 的资源重载语义在长连接下易与 UI 缓存冲突 |
-| `/llama`、本地权重下载 | 明确不支持 | 与桌面客户端定位无关，且属重资产运维 |
-| `/share` 上传会话 | P3，默认不做 | 依赖官方托管与隐私授权，应由用户显式在 TUI/CLI 完成 |
-| `/bug` 报告 | P3 | 可用系统浏览器打开 issue 模板替代 |
-| 客户端自行搜索 `~/.pi/agent/sessions`、解析 JSONL | **禁止** | 读取 Pi 内部存储；且会与 Pi 的会话格式/迁移策略耦合 |
-| 客户端自行下发 `@file`、自行实现压缩/重试/工具循环 | **禁止** | RPC 已明确拒绝 `@file`（`pi/docs/rpc.md`），其余属双重 Runtime |
-| 客户端自建 settings.json 读写层 | **禁止** | 会形成第二套配置系统（上一轮已删除） |
-| `/scoped-models` 编辑 | P3 | `cycle_model` 已按 Pi 的 scope 语义工作，桌面端 picker 展示全量即可 |
+| 客户端扫描 `~/.pi/agent/sessions`、解析 JSONL | **禁止** | 读取 Pi 内部存储；与 Pi 会话格式/迁移策略耦合 |
+| 客户端自建 settings.json 读写层 | **禁止** | 形成第二套配置系统（上一轮已删除） |
+| 客户端实现第二套 Runtime（压缩/重试/工具循环/`@file`） | **禁止** | RPC 已明确拒绝 `@file`（`pi/docs/rpc.md`）；其余属重复实现 |
+| 客户端直接调用 `SessionManager`、`SettingsManager`、`navigateTree` 等内部模块 | **禁止** | GPUI 只能经官方支持的接口接入；这些操作必须由 Pi 官方扩展在 Runtime 内执行，客户端经 RPC 调用 |
+| 扩展自定义 TUI 组件（header/footer/custom screen） | 不支持 | 组件模型绑定终端渲染；扩展应使用 `select/confirm/input/editor/notify/setWidget` |
+| 主题、快捷键同步为 Pi 配置 | 不支持 | 属客户端本地状态，不应成为第二套 Pi 配置 |
+| 代跑 `pi auth login/logout`、`pi mcp login` 等交互流程 | 不支持 | 需真实终端与用户交互；无法在长连接内完成 |
+| 输出或回显凭据（`print-api-key`、`print-bearer-token`） | **禁止** | 会泄露密钥 |
+| 客户端自行生成 JSONL 会话、自行导入会话 | 不支持 | 重复实现会话格式（L3） |
+| 客户端乐观更新 Agent 状态（模式、名称、开关） | **禁止** | 状态只能以 RPC 响应/权威事件为准（`get_state`、`session_info_changed` 等） |
+
+**允许的边界内做法**：官方文档明确支持的操作，由 Pi 官方扩展在 Runtime 内执行（例如枚举会话、读取 cwd、判定信任、`navigateTree`、读 `pi.getSettings()`/`pi.getMcpServers()`），GPUI 仍然只能通过 RPC 调用这些扩展命令；客户端只做结果展示。扩展命令的**结构化结果**只能经既有通道回传（`entry_appended` 的 custom entry、`pi.sendMessage` 的 custom message、`ctx.ui.notify`），`prompt` 本身只返回 `{disposition}`。GPUI 自身可以经官方 RPC `bash` 运行官方 CLI（如 `pi mcp list --json`、`pi auth check --json`、`pi --version`），这也是文档推荐的接入方式。
 
 ---
 
-## 7. 建议与结论
+## 7. 后续重点与结论
 
-### 7.1 需要官方新增的 RPC（按优先级）
+### 7.1 后续重点：接入官方扩展与 CLI
 
-**P0（不做就无法成为可用的桌面客户端）**
+1. **官方扩展通道**（L2，优先）：会话列表（G1）、`cwd`（G5）、信任判定（G6）、树跳转（G10）、设置只读（G3）、已注册 MCP 配置（G8）、packages 列表（G11）。做法是提供/复用一个 Pi 官方扩展，扩展负责在 Runtime 内调用 `SessionManager.list`/`listAll`、`ctx.sessionManager.getCwd()`、`ctx.isProjectTrusted()`、`ctx.navigateTree()`、`pi.getSettings()`、`pi.getMcpServers()`，客户端通过 `get_commands` 发现命令、用 `prompt` 触发，并从 `entry_appended`（custom entry）/`sendMessage`（custom message）/`extension_ui_request.notify` 读取结果。**前置条件**：该扩展必须已被 pi 进程加载（`pi install` 安装为包，或启动 RPC 时 `-e <path>`），否则 `get_commands` 不会列出它。
+2. **官方 CLI 通道**（L2，仅用于扩展 API 覆盖不到的）：认证状态（G7）、MCP **连接状态**（G8，`pi mcp list --json`）、Pi 版本（G11，`pi --version`）。做法是经官方 RPC `bash` 运行官方 CLI 并解析结构化输出（尽量用 `--json`）。
+3. **保持 RPC 主通道**：33 条命令 + 全部事件 + Extension UI 已覆盖；不新增协议，不新增第二套 Runtime。
+4. **不追求复刻全部 TUI**：删除（G2）、导入（G14）、JSONL 导出（G12）、settings 全量编辑（G3）、MCP 控制（G9）、包管理（G15）在无官方非交互入口前保持暂不支持。
 
-1. `list_sessions`（跨项目枚举 + 搜索/排序/命名筛选）+ `sessions_changed` 事件。
+### 7.2 官方接口需求（仅限无任何官方替代方式者）
 
-**P1（缺了会明显破坏体验或造成“功能凭空消失”）**
+1. **`get_state` 增补 `autoRetryEnabled`**（G4）：`set_auto_retry` 已有，状态读取缺失导致开关无法与 Pi 对齐；这是本版唯一保留的接口需求，优先级低（UI 可只依赖 `auto_retry_*` 事件报告事实）。
 
-2. `delete_session`。
-3. `get_state` 增补 `cwd`、`autoRetryEnabled`。
-4. `get_settings`（有效配置只读，脱敏）+ 窄写入 `set_setting`。
-5. `get_project_trust` / `set_project_trust`。
-6. `list_auth`（状态，不含密钥）。
-7. `get_mcp_servers`（状态 + 工具 + 错误）。
+以下**不再**作为接口需求提出（均已有官方替代方式或明确不需要）：
 
-**P2（完整性收益明确，可排后续版本）**
+- ~~`list_sessions`~~ → Extensions API `SessionManager.list()`/`listAll()`。
+- ~~`delete_session`~~ → 官方交互式 `/resume` 选择器（暂不支持即止）。
+- ~~`get_state.cwd`~~ → `ctx.sessionManager.getCwd()` 或 RPC `bash`。
+- ~~`get_settings` / `set_setting`~~ → 读走扩展 `pi.getSettings()`；写仅 TUI `/settings`。
+- ~~`get_project_trust` / `set_project_trust`~~ → `ctx.isProjectTrusted()` 只读 + `/trust` 持久化。
+- ~~`list_auth` / `login` / `logout`~~ → `pi auth check --json` 与官方 CLI。
+- ~~`get_mcp_servers` / `set_mcp_server` / MCP OAuth~~ → `pi mcp list --json` 与官方 MCP CLI/TUI。
+- ~~`navigate_tree`~~ → `ctx.navigateTree()`。
+- ~~`get_runtime_info`~~ → `pi --version`、`pi list`。
+- ~~`export_session{format:"jsonl"}`~~ → 官方 `/export`。
+- ~~`read_command`~~ → 保持元数据 + 路径，正文暂不支持。
+- ~~`import_session`~~ → 官方 `/import` 或 SDK。
 
-8. `navigate_tree`（+ 分支摘要）与 `branch_summary` 事件。
-9. `get_runtime_info`（版本 + packages）。
-10. `export_session{format:"jsonl"}`。
-11. `read_command`（技能/命令正文）。
-12. `set_mcp_server`（启用/exposure）与 MCP OAuth 的 `login_mcp`/`logout_mcp`。
-13. `login`/`logout`（provider）。
+### 7.3 客户端可自行完成（不属于缺口）
 
-**P3（不建议为本阶段目标）**
+会话内搜索与跳转（`get_messages` + `get_entries` 足够）、快捷键体系、明暗主题、系统通知、拖拽/原生文件选择、分支可视化（`get_tree` 已足够渲染）、命令面板（`get_commands`）、token/cost 明细面板、凭据状态提示（只显示 ready/not_ready，不显示密钥）。这些不需要新增协议，也不违反“只做客户端职责”。
 
-14. `import_session`、包安装/更新、`/share`、`/bug`、主题/快捷键/`reload`/changelog/scoped-models、累计文件统计。
+### 7.4 最终结论
 
-### 7.2 客户端可自行完成（不属于 RPC 缺口）
+> **当前 GPUI 的渲染与交互层已基本吃满官方 RPC（32/33 命令、全部事件、Extension UI 全协议）。真正的缺口不在“显示”，而在“管理面”——而管理面并不等于“要 Pi 补 RPC”。**
 
-会话内搜索与跳转（`get_messages` + `get_entries` 足够）、快捷键体系、明暗主题、系统通知、拖拽/原生文件选择、分支可视化（`get_tree` 已足够渲染）、命令面板（`get_commands`）、token/cost 明细面板。这些不需要新增协议，也不违反“只做客户端职责”。
+管理面的正确解法是三层判断的产物：
 
-### 7.3 最终结论
+1. **能走扩展的走扩展**：会话列表、`cwd`、信任判定、树跳转、设置只读、已注册 MCP 配置、packages 列表（均已实测可用）由 Pi 官方扩展在 Runtime 内执行，客户端经 RPC 调用并用 custom entry / custom message / notify 取回结果。
+2. **扩展 API 覆盖不到的才走 CLI**：认证状态、MCP 连接状态、Pi 版本号。做法是经官方 RPC `bash` 运行官方 CLI 并解析 `--json` 输出。
+3. **没有官方方式的明确不支持**：删除、导入、JSONL 导出、settings 全量编辑、MCP 控制、包管理、技能正文等，保持“暂不支持”，不用本地文件扫描或内部模块调用补齐。
 
-> **当前 GPUI 的渲染与交互层已基本吃满官方 RPC（32/33 命令、全部事件、Extension UI 全协议），真正的缺口不在“显示”，而在“管理面”。**
+本版**不再要求官方新增 7 项 P0/P1 RPC**，也不再为已有官方替代方式的能力设计新协议；唯一保留的接口需求是 `get_state.autoRetryEnabled`。任何用本地文件扫描、JSONL 解析或内部模块调用补齐的做法，都会重新引入上一轮已删除的第二套实现，必须继续明确标记为**暂不支持**。
 
-要让桌面客户端“功能完整、又不重复实现 Pi Runtime”，必须由 Pi Agent 官方补齐 **7 项 P0/P1 RPC**：
+接入可行性已不再依赖推断：§7.5 的 10 条待核实项已在 1.7.0 上实测完毕，扩展通道（含结果回传）与 CLI 通道均可用，且 G3/G8/G11 的只读部分可改由扩展 API 承担；剩余阻塞仅是工程接入量，不是协议缺口。
 
-1. **`list_sessions`**（P0，唯一真正阻断基本使用的能力）；
-2. `delete_session`；
-3. `get_state.cwd` 与 `get_state.autoRetryEnabled`；
-4. `get_settings`（含窄写入）；
-5. `get_project_trust` / `set_project_trust`；
-6. `list_auth`（+ 后续 `login`/`logout`）；
-7. `get_mcp_servers`。
+### 7.5 待核实清单：实测结论（1.7.0）
 
-在这 7 项落地前，桌面端只能保持“能对话、能看会话、能改模型/压缩/导出，但不能管理会话库、配置、信任、认证与 MCP”的状态；任何用本地文件扫描或内部模块调用补齐的做法都会重新引入上一轮已删除的第二套实现，应继续明确标记为**暂不支持**。
+> 测试方式：`pi --mode rpc` 长连接 + 探针扩展（`pi --mode rpc -e probe.ts`，`--agent-dir` 沙箱隔离），经 stdin 发命令、收 stdout JSONL；CLI 项直接执行官方命令。测试脚本未入库（临时目录 `pi-audit`）。上一版 10 条全部已实测，原 `待核实` 标记解除；下列证据均为 1.7.0 本机实测。
 
-### 7.4 待核实
+| # | 问题 | 实测结论 | 关键证据 |
+|---|---|---|---|
+| 1 | 扩展能否拿到完整 `SessionManager` | **能**（静态方法可用） | 扩展内 `import { SessionManager } from "@earendil-works/pi-coding-agent"` 成功（包根导出，`dist/index.d.ts:21`）；`typeof SessionManager.list === "function"`；`list(cwd, sessionDir)` 返回 2 条，字段 `path,id,cwd,created,modified,messageCount,firstMessage,allMessagesText`。`ctx.sessionManager` 仍是 `ReadonlySessionManager`（无 `list`），但不影响调静态方法 |
+| 2 | 扩展命令的结果如何回到 GPUI | **无结构化返回通道，但有 3 条可用回传路径** | `prompt "/audit-facts"` 只返回 `{disposition:"handled"}`。可用：① `pi.appendEntry(customType, data)` → `entry_appended{entry:{type:"custom",customType,data}}`（完整 payload）；② `pi.sendMessage({customType,content,display:true})` → `message_start`+`message_end`（role `custom`）；③ `ctx.ui.notify(...)` → `extension_ui_request{method:"notify",message,notifyType}`。命令可见性：`get_commands` 返回 `source:"extension"`、`sourceInfo{path,source:"cli",scope:"temporary",origin:"top-level"}` |
+| 3 | `ctx.navigateTree` 参数/返回/可用性 | **可用，签名符合文档** | `await ctx.navigateTree("t0000003", {summarize:false, label:"probe-label"})` → `{cancelled:false}`；目标不存在时 reject（`Entry t0000003 not found`）。注意 `label` 会追加 `{"type":"label","targetId","label"}` 条目并成为新 leaf；`summarize:true` 需要可用模型 |
+| 4 | `isProjectTrusted()` 是否反映 `-a/-na` | **是** | 含 `.pi/settings.json` 的项目，RPC（无 UI）：默认 `false`、`-a` → `true`、`-na` → `false`。补充：**无信任资源**的项目默认 `true`（`project-trust.js:22`），故 `trusted=true` 不等于“有项目级配置” |
+| 5 | `getCwd()` 在 `switch_session` 后的时序 | **立即跟随**（真实会话文件时） | 手写合法会话（header `cwd=workB`）后从 workA `switch_session`，扩展命令内 `ctx.cwd` 与 `getCwd()` 立刻都变为 workB。坑：切到不存在的路径仍返回 `{cancelled:false}`，实为按旧 cwd 新建内存会话；会话文件要等首条 user/assistant 消息才落盘（`session-manager.js:800-806`） |
+| 6 | `pi auth check --json` 字段 | **已确认** | `ready` → `{"status":"ready","provider":"opencode-go","authType":"api_key"}`（exit 0）；`not_ready` → `{"status":"not_ready","provider":"anthropic","reason":"credentials_not_configured"}`（exit 1）；`--model <id>` → `{"status":"invalid","provider":"<该 model 串>","reason":"invalid_state"}`（exit 2，`provider` 字段此时含 model 串） |
+| 7 | `pi mcp list --json` 字段与退出码 | **已确认** | `{servers:[{name,scope,source,enabled,exposure,transport,state,tools:[],error?}],errors:[]}`，exit 0（实测 `state:"failed"`、`error:"MCP connection closed"`）；项目未信任时额外带 `note`（`.pi/mcp.json` 被忽略）；子命令不接受 `-a/-na` |
+| 8 | `pi config` 的覆盖范围 | **只覆盖 package 资源开关，且只有 TUI** | 帮助文本：“Open the resource configuration TUI to enable or disable package resources”，`-l` 写 `.pi/settings.json`；实现为 `selectConfig(...)` + `process.exit(0)`，无法脚本化 |
+| 9 | `pi list` 是否有机器可读输出 | **没有，但有替代** | `pi list` 只有 `-a/-na`，输出 `npm:<pkg>` + 路径的纯文本。结构化改用 `pi.getSettings().packages` → `["npm:pi-web-access","npm:pi-cc-extensions","npm:billion-context","npm:pi-mcp-extension"]`（只有 source，无路径/版本） |
+| 10 | SDK 路径是否可接受 | **不可接受**（结论成立） | `pi/docs/sdk.md:5` 明确 SDK 为 in-process TypeScript 集成；`createAgentSession()` 在调用者进程内构建模型/工具/扩展运行时，`AgentSessionRuntime` 提供 `newSession/switchSession/fork/importFromJsonl`（`:58`）。Rust 客户端要用只能新增 Node 边车＝第二套 Runtime，与本项目约束冲突 |
 
-- `switch_session` 是否接受会话目录之外的任意 `.jsonl`（文档只说 `sessionPath`）；影响 G14 的优先级。
-- 项目信任被拒绝时，`get_commands` 是否仍返回项目技能元数据（未在 1.7.0 实测）。
-- `pi mcp list --json` 的字段是否与建议的 `get_mcp_servers` 一一对应（可作为官方实现该命令的现成结构）。
+**清单之外、影响接入方案的实测发现：**
+
+- 扩展 API 还有 `pi.getSettings()`（合并后的生效设置，受信任影响）、`pi.getMcpServers()`（只含已注册配置，无 `state`/`tools`）、`pi.exec()`、`getActiveTools()/getAllTools()/getCommands()`。因此 G3（设置只读）、G8（已注册 MCP 配置）、G11（packages 列表）**不必只靠 CLI**。
+- `SessionManager.list(cwd)` / `listAll()` 无参时读**默认** sessions 根，不认进程的 `--session-dir`；扩展必须显式传 `ctx.sessionManager.getSessionDir()`（否则会漏掉当前进程实际使用的会话目录）。
+- `get_state.sessionFile` 可能指向**尚不存在**的路径（会话文件懒创建），不能拿它判断“会话已存在”。
+- `set_session_name` 的响应 data 实测为 `null`（无 payload），印证“必须经 `get_state`/`session_info_changed` 读回”。
+
+**由此固定的结论（已同步进 §1.3、§2、§4、§5）：**
+
+1. 五条扩展通道（G1/G5/G6/G10 + G3/G8/G11 的只读部分）全部**实测可用**，接入障碍只剩下“扩展命令结果如何回传”，而该问题已由 `entry_appended` / `sendMessage` / `notify` 解决。
+2. 仍需 CLI 的只剩三项：认证状态（G7）、MCP **连接状态**（G8）、Pi 版本（G11 版本号）。
+3. 仍为 L3（无官方受支持方式）的：`get_state.autoRetryEnabled`（G4）、命令/技能正文（G13），以及删除/导入/JSONL 导出/包管理/`/share`/`/bug` 等仅交互式能力。
