@@ -141,7 +141,7 @@ impl PiApp {
                     .ghost()
                     .small()
                     .icon(IconName::Settings)
-                    .tooltip("pi runtime & settings")
+                    .tooltip("About this pi session")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.action(UiAction::About, window, cx)
                     })),
@@ -242,66 +242,6 @@ impl PiApp {
             );
         }
 
-        let mut session_rows: Vec<AnyElement> = Vec::new();
-        let mut seen = 0usize;
-        for (project_ix, project) in self.projects.iter().enumerate() {
-            let is_here = !project.cwd.is_empty() && project.cwd == self.cwd;
-            session_rows.push(
-                h_flex()
-                    .px_2()
-                    .pt_1()
-                    .gap_1()
-                    .items_center()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(div().min_w_0().truncate().child(if is_here {
-                        format!("{} (here)", project.label)
-                    } else {
-                        project.label.clone()
-                    }))
-                    .child(div().flex_1())
-                    .child(format!("{}", project.sessions.len()))
-                    .into_any_element(),
-            );
-            for session in &project.sessions {
-                let path = session.path.clone();
-                let current =
-                    !self.status.session_file.is_empty() && self.status.session_file == path;
-                session_rows.push(
-                    Button::new(format!("session-{project_ix}-{seen}"))
-                        .ghost()
-                        .xsmall()
-                        .w_full()
-                        .selected(current)
-                        .label(truncate(&session.title, 28))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.switch_session_to(&path, cx)
-                        }))
-                        .into_any_element(),
-                );
-                seen += 1;
-            }
-        }
-        if self.projects.is_empty() {
-            for (ix, session) in self.sessions.iter().enumerate() {
-                let path = session.path.clone();
-                let current =
-                    !self.status.session_file.is_empty() && self.status.session_file == path;
-                session_rows.push(
-                    Button::new(format!("session-{ix}"))
-                        .ghost()
-                        .xsmall()
-                        .w_full()
-                        .selected(current)
-                        .label(truncate(&session.title, 30))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.switch_session_to(&path, cx)
-                        }))
-                        .into_any_element(),
-                );
-            }
-        }
-
         v_flex()
             .w(px(232.))
             .h_full()
@@ -321,47 +261,35 @@ impl PiApp {
                     .text_color(theme.muted_foreground)
                     .child("SESSIONS")
                     .child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .child(format!(
-                                "{}",
-                                self.projects
-                                    .iter()
-                                    .map(|p| p.sessions.len())
-                                    .sum::<usize>()
-                                    .max(self.sessions.len())
-                            ))
-                            .child(
-                                Button::new("refresh-sessions")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::RefreshCw)
-                                    .tooltip("Rescan session files")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.refresh_sessions(cx)
-                                    })),
-                            )
-                            .child(
-                                // A distinct id: two elements sharing one ElementId
-                                // silently drop the second one's click handler.
-                                Button::new("new-session-from")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Plus)
-                                    .tooltip("New session from an earlier one…")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.action(UiAction::NewSessionFrom, window, cx)
-                                    })),
-                            ),
+                        Button::new("new-session-from")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Plus)
+                            .tooltip("New session, optionally from an earlier one…")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.action(UiAction::NewSessionFrom, window, cx)
+                            })),
                     ),
             )
             .child(
+                // pi exposes `switch_session`/`new_session` but no session
+                // listing, so this shows the current file and points at the
+                // path-based switch instead of scanning pi's session dir.
                 div()
-                    .id("session-list")
-                    .max_h(px(300.))
-                    .overflow_y_scroll()
-                    .child(v_flex().gap_0().children(session_rows)),
+                    .id("session-info")
+                    .px_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(if self.status.session_file.is_empty() {
+                        "No session file yet".to_string()
+                    } else {
+                        truncate(&self.status.session_file, 44)
+                    })
+                    .child(
+                        div()
+                            .pt_1()
+                            .child("The RPC protocol does not list sessions; switch by path."),
+                    ),
             )
             .child(
                 h_flex()
@@ -883,17 +811,6 @@ impl PiApp {
                         })),
                 )
             })
-            .child(
-                Button::new("retry-turn")
-                    .small()
-                    .outline()
-                    .w_full()
-                    .icon(IconName::RotateCcw)
-                    .label("Retry last turn")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::Retry, window, cx)
-                    })),
-            )
             .child(
                 Button::new("token-details")
                     .small()

@@ -20,15 +20,14 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 
 **Sessions**
 
-- Grouped by project across `~/.pi/agent/sessions`, so you can jump into another
-  repository's session without leaving the app.
-- New / clone / switch / fork-from-message, session renaming, HTML export, manual and
-  automatic compaction, retry of the last turn, copy of the authoritative last reply.
+- New (optionally from an earlier transcript), clone, switch-by-path, fork-from-message,
+  session renaming, HTML export, manual and automatic compaction, copy of the
+  authoritative last reply.
 
 **Inspector**
 
 - *Session*: id, model, thinking level, cwd, message/token/cost/context stats, toggles
-  for auto-compaction and auto-retry, steering mode, retry/abort, reconnect.
+  for auto-compaction and auto-retry, steering mode, abort, reconnect.
 - *Tree*: session tree (model/thinking/compaction/retry entries) plus the raw session
   entry list with ids and previews.
 - *Bash*: command history with output, exit codes and per-command cancel.
@@ -52,10 +51,18 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 
 **Runtime info**
 
-The gear menu shows the installed pi version, defaults, install/settings paths, npm
-packages, providers (auth kind + model count, never the secret), configured MCP servers,
-and a skills browser: pick a skill to read its `SKILL.md` in a dialog. Reconnect and
-light/dark theme live here too.
+The gear menu shows only what the RPC reports: the active model, thinking level,
+steering/follow-up modes, context usage, session id and file, message count, connection
+state, the number of available models and commands, and a skills browser fed by
+`get_commands` (pick a skill to read the `SKILL.md` pi pointed at). Pi's install version,
+packages and MCP servers are **not** shown: the protocol does not expose them, and the
+client does not read pi's files to invent them. Reconnect and light/dark theme live here
+too.
+
+Session listing is not part of the RPC either, so the sidebar shows the current session
+file and `Switch session…` opens one by path instead of scanning `~/.pi/agent/sessions`.
+Likewise there is no retry-last-turn command: `Abort retry` cancels pi's own automatic
+retries.
 
 ## Keyboard
 
@@ -108,11 +115,10 @@ trust flag is **off by default** — pi's own trust policy decides — and it ca
 enabled with `PI_GPUI_APPROVE_PROJECT=1`. It only affects project resources; it is not
 a tool-execution approval.
 
-Skills are listed from pi's `get_commands` response (`source: "skill"`, with the exact
-`SKILL.md` path), so the app shows what the agent actually loaded. When pi is not
-connected the browser falls back to scanning `~/.pi/agent/skills`, `~/.agents/skills`,
-`<project>/.pi/skills` and `<project>/.agents/skills` (walking up to the repo root),
-honouring `PI_CODING_AGENT_DIR`.
+Skills are listed only from pi's `get_commands` response (`source: "skill"`, with the
+exact `SKILL.md` path pi resolved), so the app shows what the agent actually loaded. The
+client scans no skill directories, reads no `settings.json`/`auth.json`/
+`models-store.json`/`mcp.json`, and keeps no second copy of pi's configuration.
 
 ### Exporting
 
@@ -125,8 +131,8 @@ the file. Afterwards the inspector offers `Open` and `Locate` for the exported f
 ```
 src/main.rs    bootstrap: gpui_kit::init + window
 src/rpc.rs     child process, JSONL transport, request ids, base64
-src/model.rs   protocol → render model (messages, blocks, tools, stats, sessions)
-src/app.rs     view: header, sidebar, transcript, composer, inspector, dialogs, actions
+src/model/     protocol → render model (messages, blocks, tools, stats, commands, skills)
+src/app/       view: header, sidebar, transcript, composer, inspector, dialogs, actions
 ```
 
 State lives in one `PiApp` entity; `MessageScroller` handles variable-height rows;

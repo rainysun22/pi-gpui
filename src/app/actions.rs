@@ -1,5 +1,6 @@
-//! User intent: `UiAction` dispatch, prompt/bash submission, banner state and
-//! session list maintenance.
+//! User intent: `UiAction` dispatch, prompt/bash submission and banner state.
+//! Every agent action below is one of pi's RPC commands; the client keeps no
+//! agent state of its own.
 
 use super::*;
 
@@ -18,7 +19,6 @@ impl PiApp {
                 | UiAction::CycleThinking
                 | UiAction::CopyLastReply
                 | UiAction::LoadEntries
-                | UiAction::Retry
                 | UiAction::Refresh
                 | UiAction::ExportHtml
                 | UiAction::Clone
@@ -34,15 +34,12 @@ impl PiApp {
                 client.request("new_session", json!({}));
             }
             UiAction::NewSessionFrom => self.open_new_session_dialog(window, cx),
-            UiAction::Stop => {
-                client.request("abort", json!({}));
-            }
+            UiAction::Stop => self.stop_run(cx),
             UiAction::Reconnect => self.reconnect(window, cx),
             UiAction::Stats => self.open_stats_dialog(window, cx),
             UiAction::About => self.open_about_dialog(window, cx),
-            UiAction::Retry => self.retry_last(window, cx),
             UiAction::ClearQueue => {
-                client.request("clear_queue", json!({}));
+                self.request_clear_queue(cx);
             }
             UiAction::AbortRetry => {
                 client.request("abort_retry", json!({}));
@@ -84,7 +81,7 @@ impl PiApp {
             UiAction::Rename => self.open_rename_dialog(window, cx),
             UiAction::SwitchSession => self.open_switch_dialog(window, cx),
             UiAction::Fork => {
-                client.request("get_fork_messages", json!({}));
+                self.session_request("get_fork_messages", json!({}), cx);
                 self.open_fork_dialog(window, cx);
             }
             UiAction::Clone => {
@@ -230,28 +227,51 @@ impl PiApp {
         self.banner_kind = BannerKind::Error;
     }
 
-    pub(super) fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
-        let cwd = self.cwd.clone();
-        let task = cx.background_spawn(async move {
-            (model::scan_sessions(&cwd), model::scan_all_sessions(12, 8))
-        });
-        cx.spawn(async move |this, cx| {
-            let (list, projects) = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.sessions = list;
-                this.projects = projects;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     /// Called before asking pi for another session, so events that still
     /// belong to the current one cannot leak into the next view.
+    ///
+    /// The rows and tree stay on screen until pi confirms the switch: a switch
+    /// that is refused, fails, or is cancelled leaves the current session
+    /// current, and clearing early would blank the view for it.
     pub(super) fn begin_session_switch(&mut self) {
-        self.switching = true;
-        self.entries.clear();
-        self.tree.clear();
+        self.session_switch.begin();
+    }
+
+    /// Send a request whose answer describes the transcript on screen. The
+    /// answer is dropped when a switch started after the request went out.
+    pub(super) fn session_request(
+        &mut self,
+        command: &str,
+        params: Value,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let generation = self.session_switch.generation();
+        let id = rpc::client(cx).request(command, params);
+        self.session_requests.insert(id.clone(), generation);
+        id
+    }
+
+    /// Capture the editor and ask pi to empty its queue. The snapshot decides
+    /// later whether queued text may be written back into the editor.
+    pub(super) fn request_clear_queue(&mut self, cx: &mut Context<Self>) -> String {
+        let snapshot = self.composer.read(cx).value().to_string();
+        let id = rpc::client(cx).request("clear_queue", json!({}));
+        self.queue_snapshots.insert(id.clone(), snapshot);
+        id
+    }
+
+    /// Stop (`Esc` while streaming, or the Stop button): empty pi's queue
+    /// first, then abort once the clear is answered. Sending both at once can
+    /// let pi start a queued turn; repeated presses are ignored while the flow
+    /// is running.
+    pub(super) fn stop_run(&mut self, cx: &mut Context<Self>) {
+        if self.stop.is_active() {
+            return;
+        }
+        let id = self.request_clear_queue(cx);
+        self.stop.begin(id);
+        self.say("Stopping");
+        cx.notify();
     }
 
     pub(super) fn switch_session_to(&mut self, path: &str, cx: &mut Context<Self>) {

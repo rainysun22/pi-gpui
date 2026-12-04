@@ -190,3 +190,185 @@ pub fn late_response_note(count: usize, latest: &str) -> String {
         format!("Ignored {count} responses pi-gpui is no longer waiting for (latest: {latest})")
     }
 }
+
+/// Event kinds that describe the transcript or run of the session on screen.
+/// While a switch is in flight they still belong to the session being left, so
+/// applying them would mix two sessions or clear the new session's run flag.
+/// Runtime-wide events (extension dialogs, bash output, errors) are not listed:
+/// they apply regardless of which session is current.
+pub fn session_scoped_event(kind: &str) -> bool {
+    matches!(
+        kind,
+        "message_start"
+            | "message_update"
+            | "message_end"
+            | "turn_start"
+            | "turn_end"
+            | "agent_start"
+            | "agent_end"
+            | "agent_settled"
+            | "tool_execution_start"
+            | "tool_execution_update"
+            | "tool_execution_end"
+            | "entry_appended"
+            | "compaction_start"
+            | "compaction_end"
+            | "auto_compaction_start"
+            | "auto_compaction_end"
+            | "auto_retry_start"
+            | "auto_retry_end"
+            | "summarization_retry_scheduled"
+            | "summarization_retry_attempt_start"
+            | "summarization_retry_finished"
+            | "session_info_changed"
+            | "thinking_level_changed"
+            | "queue_update"
+    )
+}
+
+/// Whether an event must be dropped because a switch is in flight and the
+/// event describes the session being left.
+pub fn drop_session_event(switching: bool, kind: &str) -> bool {
+    switching && session_scoped_event(kind)
+}
+
+/// The session generation a view is showing.
+///
+/// Every switch bumps the generation when it starts. Session-scoped requests
+/// record the generation they were sent at, so an answer that arrives after a
+/// switch started can be recognised as stale instead of overwriting the new
+/// session's rows, tree, or status.
+#[derive(Debug, Default)]
+pub struct SessionSwitch {
+    switching: bool,
+    generation: u64,
+}
+
+impl SessionSwitch {
+    /// Start a switch. Later requests get a new generation, so answers to
+    /// requests for the session on screen are stale from here on.
+    pub fn begin(&mut self) {
+        self.switching = true;
+        self.generation += 1;
+    }
+
+    /// The switch was applied, refused, failed, or cancelled. Either way the
+    /// view is no longer switching; a refused switch leaves the old session
+    /// current, so nothing on screen has to change.
+    pub fn finish(&mut self) {
+        self.switching = false;
+    }
+
+    pub fn is_switching(&self) -> bool {
+        self.switching
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Whether an answer requested at `issued` still describes the session on
+    /// screen.
+    pub fn accepts(&self, issued: u64) -> bool {
+        issued == self.generation
+    }
+}
+
+/// What to do with queued input after `clear_queue` answered.
+#[derive(Debug, PartialEq, Eq)]
+pub enum QueueRestore {
+    /// The editor still held exactly what the user had when the queue was
+    /// cleared, so the queued text is appended to it.
+    Restored(String),
+    /// The user edited the editor since then; their draft wins.
+    KeptDraft,
+}
+
+/// Decide whether queued input may be written back into the editor.
+///
+/// `snapshot` is the editor content captured when `clear_queue` was sent.
+/// Only an untouched editor is refilled: typing or deleting since then means
+/// the draft wins, and the caller reports the queued text instead of merging
+/// it into (and possibly overwriting) the user's edit.
+pub fn restore_queued_text(snapshot: &str, current: &str, queued: &[String]) -> QueueRestore {
+    if snapshot != current {
+        return QueueRestore::KeptDraft;
+    }
+    QueueRestore::Restored(merge_queued_text(current, queued))
+}
+
+/// Phase of one stop request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StopPhase {
+    #[default]
+    Idle,
+    /// `clear_queue` is out; abort waits for its answer.
+    Clearing,
+    /// The queue is empty (or its clear failed); `abort` is out.
+    Aborting,
+}
+
+/// One stop request, run strictly as `clear_queue` → `abort`.
+///
+/// pi starts a queued turn as soon as the current one ends, so aborting while
+/// the queue is still full can run the leftover text. The flow therefore waits
+/// for the queue clear's own answer before sending abort, and only one stop is
+/// allowed at a time so repeated Esc/Stop presses cannot duplicate commands.
+#[derive(Debug, Default)]
+pub struct StopFlow {
+    phase: StopPhase,
+    clear_id: Option<String>,
+}
+
+impl StopFlow {
+    /// Claim a stop for the `clear_queue` request `clear_id`. `false` while a
+    /// stop is already in flight.
+    pub fn begin(&mut self, clear_id: impl Into<String>) -> bool {
+        if self.phase != StopPhase::Idle {
+            return false;
+        }
+        self.phase = StopPhase::Clearing;
+        self.clear_id = Some(clear_id.into());
+        true
+    }
+
+    /// Feed a `clear_queue` answer. `true` when it belongs to this stop, so the
+    /// caller must send `abort` now — on success and on failure alike, because
+    /// a leftover queue would otherwise start as soon as the turn ends.
+    pub fn queue_cleared(&mut self, response_id: &str) -> bool {
+        if self.phase != StopPhase::Clearing {
+            return false;
+        }
+        let mine = self.clear_id.as_deref() == Some(response_id)
+            // Older pi builds answer without echoing the request id; only one
+            // stop is ever in flight, so an anonymous clear is still ours.
+            || response_id.is_empty();
+        if !mine {
+            return false;
+        }
+        self.phase = StopPhase::Aborting;
+        true
+    }
+
+    /// The abort finished (or the run ended); the stop is over.
+    pub fn finish(&mut self) {
+        self.phase = StopPhase::Idle;
+        self.clear_id = None;
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.phase != StopPhase::Idle
+    }
+}
+
+/// Banner text for a session-scoped answer dropped because a switch started
+/// after it went out. Repeated arrivals are counted, like late responses.
+pub fn stale_session_response_note(count: usize, command: &str) -> String {
+    if count <= 1 {
+        format!("Ignored a `{command}` answer from the session pi-gpui was leaving")
+    } else {
+        format!(
+            "Ignored {count} answers from the session pi-gpui was leaving (latest: `{command}`)"
+        )
+    }
+}

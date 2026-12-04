@@ -165,29 +165,6 @@ b"
     }
 
     #[test]
-    fn encodes_session_directories() {
-        assert_eq!(
-            encode_session_dir(r"E:\dsh_workspace\pi-gpui"),
-            "--E--dsh_workspace-pi-gpui--"
-        );
-    }
-
-    #[test]
-    fn extracts_session_titles() {
-        assert_eq!(
-            session_title_from_line(r#"{"type":"session_info","name":"My thread"}"#),
-            Some((false, "My thread".to_string()))
-        );
-        assert_eq!(
-            session_title_from_line(
-                r#"{"type":"message","message":{"role":"user","content":"fix the build please"}}"#
-            ),
-            Some((true, "fix the build please".to_string()))
-        );
-        assert_eq!(session_title_from_line("{\"type\":\"model_change\"}"), None);
-    }
-
-    #[test]
     fn formats_tokens_and_costs() {
         assert_eq!(format_tokens(999), "999");
         assert_eq!(format_tokens(12_500), "12.5k");
@@ -369,49 +346,26 @@ b"
     }
 
     #[test]
-    fn discovers_project_skills_on_disk() {
+    fn renders_a_skill_pi_reported() {
         let name = format!("pi-gpui-test-skill-{}", std::process::id());
         let root = std::env::temp_dir().join(&name);
-        let skill_dir = root.join(".agents").join("skills").join(&name);
-        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-        let skill_file = skill_dir.join("SKILL.md");
+        std::fs::create_dir_all(&root).expect("create skill dir");
+        let skill_file = root.join("SKILL.md");
         std::fs::write(
             &skill_file,
             format!("---\nname: {name}\ndescription: test\n---\n# Test skill\n"),
         )
         .expect("write skill");
 
-        let found = scan_skills(&root.display().to_string());
-        let skill = found
-            .iter()
-            .find(|skill| skill.name == name)
-            .expect("project skill discovered");
-        assert_eq!(skill.scope, "project");
-        assert_eq!(skill.path, skill_file.display().to_string());
-
-        let body = skill_doc(&skill.path);
+        // `path` stands in for the `sourceInfo.path` pi sends with a skill.
+        let body = skill_doc(&skill_file.display().to_string());
         assert!(body.starts_with("# Test skill"));
         assert!(!body.contains("description: test"));
 
+        let missing = skill_doc(&root.join("missing").display().to_string());
+        assert!(missing.starts_with("Could not read"));
+
         std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn skill_doc_reports_missing_files() {
-        let missing = std::env::temp_dir()
-            .join("pi-gpui-no-such-skill")
-            .join("SKILL.md");
-        let text = skill_doc(&missing.display().to_string());
-        assert!(text.starts_with("Could not read"));
-    }
-
-    #[test]
-    fn agent_dir_honors_override() {
-        // The helper reads the environment, so only assert the shape it returns.
-        if let Some(dir) = pi_agent_dir() {
-            let text = dir.display().to_string();
-            assert!(text.ends_with("agent") || std::env::var("PI_CODING_AGENT_DIR").is_ok());
-        }
     }
 }
 
@@ -642,6 +596,96 @@ mod policy_tests {
             late_response_note(3, "rpc-12"),
             "Ignored 3 responses pi-gpui is no longer waiting for (latest: rpc-12)"
         );
+    }
+
+    #[test]
+    fn session_switch_restores_state_and_rejects_old_answers() {
+        let mut gate = SessionSwitch::default();
+        let before = gate.generation();
+        gate.begin();
+        assert!(gate.is_switching());
+        assert!(
+            !gate.accepts(before),
+            "an answer for the session being left is stale"
+        );
+        let during = gate.generation();
+        // A refused or cancelled switch lands here: the flag must clear while
+        // the old session stays current.
+        gate.finish();
+        assert!(!gate.is_switching());
+        assert!(gate.accepts(during));
+        assert!(!gate.accepts(before));
+    }
+
+    #[test]
+    fn only_session_scoped_events_are_dropped_while_switching() {
+        for kind in [
+            "message_start",
+            "message_update",
+            "message_end",
+            "turn_end",
+            "agent_start",
+            "agent_settled",
+            "tool_execution_update",
+            "entry_appended",
+            "compaction_end",
+            "session_info_changed",
+            "queue_update",
+        ] {
+            assert!(drop_session_event(true, kind), "{kind} must be dropped");
+            assert!(!drop_session_event(false, kind), "{kind} applies when idle");
+        }
+        for kind in [
+            "response",
+            "extension_ui_request",
+            "bash_execution_update",
+            "error",
+        ] {
+            assert!(!drop_session_event(true, kind), "{kind} is runtime-wide");
+        }
+    }
+
+    #[test]
+    fn stop_flow_clears_the_queue_before_abort_and_ignores_repeats() {
+        let mut flow = StopFlow::default();
+        assert!(flow.begin("rpc-3"));
+        assert!(flow.is_active());
+        // A second Esc/Stop cannot duplicate the clear or the abort.
+        assert!(!flow.begin("rpc-4"));
+        // Someone else's clear answer does not advance this stop.
+        assert!(!flow.queue_cleared("rpc-4"));
+        // The stop's own answer does, success or failure alike.
+        assert!(flow.queue_cleared("rpc-3"));
+        // Only a new stop starts after the abort finished.
+        flow.finish();
+        assert!(!flow.is_active());
+        assert!(flow.begin("rpc-5"));
+    }
+
+    #[test]
+    fn queued_text_is_only_restored_into_an_unchanged_editor() {
+        let queued = vec!["steer".to_string(), "follow".to_string()];
+        assert_eq!(
+            restore_queued_text("draft", "draft", &queued),
+            QueueRestore::Restored("draft\n\nsteer\n\nfollow".to_string())
+        );
+        assert_eq!(
+            restore_queued_text("draft", "draft plus typing", &queued),
+            QueueRestore::KeptDraft
+        );
+        assert_eq!(
+            restore_queued_text("", "", &queued),
+            QueueRestore::Restored("steer\n\nfollow".to_string())
+        );
+    }
+
+    #[test]
+    fn stale_session_notes_count_arrivals() {
+        assert_eq!(
+            stale_session_response_note(1, "get_messages"),
+            "Ignored a `get_messages` answer from the session pi-gpui was leaving"
+        );
+        assert!(stale_session_response_note(2, "get_tree").contains("Ignored 2 answers"));
     }
 }
 

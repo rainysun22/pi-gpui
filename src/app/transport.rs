@@ -80,6 +80,12 @@ impl PiApp {
                 cx.set_global(ClientGlobal(client));
                 self.disconnected = false;
                 self.banner = None;
+                // The new process starts its request ids from 1 again, so old
+                // ids must not be matched against the new client's answers.
+                self.session_requests.clear();
+                self.queue_snapshots.clear();
+                self.session_switch.finish();
+                self.stop.finish();
                 self.attach_events(events, window, cx);
                 self.say("Reconnected to pi");
                 self.refresh(cx);
@@ -109,10 +115,9 @@ impl PiApp {
             return;
         }
         if self.status.streaming {
-            let client = rpc::client(cx);
-            client.request("clear_queue", json!({}));
-            client.request("abort", json!({}));
-            self.say("Stopping");
+            // Same flow as the Stop button: clear_queue first, abort when it
+            // is answered.
+            self.stop_run(cx);
         } else if self.banner.is_some() {
             self.banner = None;
         }
@@ -136,15 +141,24 @@ impl PiApp {
     }
 
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        // These answers describe the session on screen; each is tagged with the
+        // current generation so a switch can discard it.
+        for command in ["get_state", "get_messages", "get_session_stats", "get_tree"] {
+            self.session_request(command, json!({}), cx);
+        }
         let client = rpc::client(cx);
-        client.request("get_state", json!({}));
-        client.request("get_messages", json!({}));
-        client.request("get_session_stats", json!({}));
         client.request("get_available_models", json!({}));
         client.request("get_commands", json!({}));
         client.request("get_available_thinking_levels", json!({}));
-        client.request("get_tree", json!({}));
-        self.refresh_sessions(cx);
+    }
+
+    /// One note per counted run of stale session answers; the first arrival
+    /// warns, repeats raise the count instead of replacing the message.
+    pub(super) fn note_stale_response(&mut self, command: &str, cx: &mut Context<Self>) {
+        self.stale_responses += 1;
+        let note = model::stale_session_response_note(self.stale_responses, command);
+        self.warn_banner(note);
+        cx.notify();
     }
 
     pub(super) fn handle_event(
@@ -160,7 +174,13 @@ impl PiApp {
                     self.protocol_warning(&line, cx);
                     return;
                 };
-                match model::s(&value, "type").as_str() {
+                let kind = model::s(&value, "type");
+                if model::drop_session_event(self.session_switch.is_switching(), &kind) {
+                    // Still part of the session being left: applying it would
+                    // mix transcripts, rows, or stream flags across sessions.
+                    return;
+                }
+                match kind.as_str() {
                     "response" => self.handle_response(&value, window, cx),
                     "agent_start" => {
                         self.status.streaming = true;
@@ -170,6 +190,9 @@ impl PiApp {
                     "agent_settled" => {
                         self.status.streaming = false;
                         self.activity.clear();
+                        // The run is over, so a pending stop has nothing left
+                        // to abort.
+                        self.stop.finish();
                         self.refresh(cx);
                     }
                     "queue_update" => {
@@ -272,6 +295,11 @@ impl PiApp {
                 self.disconnected = true;
                 self.status.streaming = false;
                 self.activity.clear();
+                // The process is gone: nothing can answer these any more.
+                self.session_requests.clear();
+                self.queue_snapshots.clear();
+                self.session_switch.finish();
+                self.stop.finish();
                 let never_connected = self.status.session_id.is_empty();
                 let program = self.client.program();
                 // A bad --session/--continue also exits here, so name the flags
@@ -297,6 +325,10 @@ impl PiApp {
                 self.disconnected = !self.client.is_alive();
                 self.status.streaming = false;
                 self.activity.clear();
+                self.session_requests.clear();
+                self.queue_snapshots.clear();
+                self.session_switch.finish();
+                self.stop.finish();
                 self.fail_banner(message);
                 cx.notify();
             }
@@ -404,10 +436,6 @@ impl PiApp {
 
     /// Track a session-log entry as pi appends it, without a full reload.
     pub(super) fn append_entry(&mut self, value: &Value, cx: &mut Context<Self>) {
-        // Events can still arrive for the session we are leaving.
-        if self.switching {
-            return;
-        }
         let Some(entry) = value.get("entry") else {
             return;
         };
@@ -447,7 +475,7 @@ impl PiApp {
             params["since"] = json!(cursor);
         }
         self.entries_since = since;
-        rpc::client(cx).request("get_entries", params);
+        self.session_request("get_entries", params, cx);
     }
 
     pub(super) fn sync_scroller(&mut self, cx: &mut Context<Self>) {
@@ -483,6 +511,31 @@ impl PiApp {
             }
         };
         let rollback = self.pending.remove(&response_id);
+        if let Some(issued) = self.session_requests.remove(&response_id)
+            && !self.session_switch.accepts(issued)
+        {
+            // The answer describes the session that was on screen before the
+            // switch started; applying it would overwrite the newer rows,
+            // tree, or status.
+            if command == "get_entries" {
+                // The `since` cursor also belongs to the old session.
+                self.entries_since = None;
+            }
+            self.note_stale_response(&command, cx);
+            return;
+        }
+        if matches!(
+            command.as_str(),
+            "new_session" | "switch_session" | "fork" | "clone"
+        ) {
+            // Applied, refused, or cancelled: the view is no longer switching.
+            // A refusal leaves the current session current, and since `begin`
+            // no longer clears the rows/tree, nothing on screen is stale.
+            self.session_switch.finish();
+            if self.activity == "Switching session…" {
+                self.activity.clear();
+            }
+        }
         if !model::b(value, "success") {
             let error = model::s(value, "error");
             let mut message = if error.is_empty() {
@@ -505,6 +558,27 @@ impl PiApp {
             } else if command == "prompt" {
                 let tick = model::PromptTick::without_turn(true, was_streaming);
                 self.apply_prompt_tick(tick, cx);
+            }
+            if command == "abort" {
+                // Nothing is left to abort, whatever the reason.
+                self.stop.finish();
+            }
+            if command == "clear_queue" {
+                self.queue_snapshots.remove(&response_id);
+                if self.stop.queue_cleared(&response_id) {
+                    // A failed clear still aborts: a leftover queue would run
+                    // as soon as the current turn ends.
+                    rpc::client(cx).request("abort", json!({}));
+                }
+            }
+            if matches!(
+                command.as_str(),
+                "new_session" | "switch_session" | "fork" | "clone"
+            ) {
+                // Events from the old session were ignored while switching, so
+                // a refused switch has to resync whatever they would have said
+                // (a run that ended, a renamed session).
+                self.refresh(cx);
             }
             self.fail_banner(message);
             cx.notify();
@@ -577,7 +651,9 @@ impl PiApp {
                 }
             }
             "clear_queue" => {
-                // Nothing queued may be dropped: put it back in the editor.
+                // Nothing queued may be dropped: put it back in the editor,
+                // but only over the draft the user had when the queue was
+                // cleared. Text typed since then wins.
                 //
                 // The response is authoritative: pi empties its `queue_update`
                 // before answering, so the local mirror is usually already
@@ -588,20 +664,47 @@ impl PiApp {
                     .chain(string_list(&data, "followUp"));
                 let from_mirror = self.steering.iter().chain(self.follow_up.iter()).cloned();
                 let queued = model::queued_texts(from_response, from_mirror);
+                let snapshot = self.queue_snapshots.remove(&response_id);
                 if !queued.is_empty() {
-                    let current = self.composer.read(cx).value().to_string();
-                    let text = model::merge_queued_text(&current, &queued);
-                    self.composer
-                        .update(cx, |state, cx| state.set_value(text, window, cx));
-                    self.say(format!(
-                        "Put {} queued message(s) back in the editor",
-                        queued.len()
-                    ));
+                    match snapshot {
+                        Some(snapshot) => {
+                            let current = self.composer.read(cx).value().to_string();
+                            match model::restore_queued_text(&snapshot, &current, &queued) {
+                                model::QueueRestore::Restored(text) => {
+                                    self.composer
+                                        .update(cx, |state, cx| state.set_value(text, window, cx));
+                                    self.say(format!(
+                                        "Put {} queued message(s) back in the editor",
+                                        queued.len()
+                                    ));
+                                }
+                                model::QueueRestore::KeptDraft => {
+                                    self.warn_banner(format!(
+                                        "Kept {} queued message(s) out of the editor because it changed",
+                                        queued.len()
+                                    ));
+                                }
+                            }
+                        }
+                        None => {
+                            // No snapshot means an unchanged editor cannot be
+                            // proven; do not overwrite whatever is in there.
+                            self.warn_banner(format!(
+                                "Kept {} queued message(s) out of the editor because the draft was not recorded",
+                                queued.len()
+                            ));
+                        }
+                    }
                 }
                 self.steering.clear();
                 self.follow_up.clear();
                 self.status.pending = 0;
+                // A stop waiting on this answer moves on to abort now.
+                if self.stop.queue_cleared(&response_id) {
+                    rpc::client(cx).request("abort", json!({}));
+                }
             }
+            "abort" => self.stop.finish(),
             "get_tree" => {
                 if let Some(tree) = data.get("tree").and_then(|t| t.as_array()) {
                     let mut entries = Vec::new();
@@ -621,7 +724,6 @@ impl PiApp {
                 }
             }
             "new_session" | "switch_session" | "fork" | "clone" => {
-                self.switching = false;
                 if !model::b(&data, "cancelled") {
                     self.conv.clear();
                     self.entries.clear();
@@ -629,6 +731,12 @@ impl PiApp {
                     self.entries_since = None;
                     self.entries_session.clear();
                     self.tree.clear();
+                    // The queue and the run belong to the session we left.
+                    self.steering.clear();
+                    self.follow_up.clear();
+                    self.status.pending = 0;
+                    self.status.streaming = false;
+                    self.stop.finish();
                     // The compaction note belongs to the session we just left.
                     self.compaction_note = None;
                     self.summary_retry = None;
@@ -638,6 +746,10 @@ impl PiApp {
                     self.load_entries(true, cx);
                     self.activity.clear();
                     self.say("Session switched");
+                } else {
+                    // Cancelled: the old session is still current, and events
+                    // were ignored while switching; resync what they missed.
+                    self.refresh(cx);
                 }
             }
             // The success payload carries no name, so keep what we just set.
@@ -645,9 +757,6 @@ impl PiApp {
                 if let Some(name) = model::os(&data, "name") {
                     self.status.session_name = name;
                 }
-                // Sidebar rows are titled from the session files, so a rename
-                // only shows up there after a fresh scan.
-                self.refresh_sessions(cx);
             }
             "bash" => {
                 let id = model::s(value, "id");

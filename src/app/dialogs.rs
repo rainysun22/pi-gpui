@@ -9,38 +9,6 @@ use gpui_kit::component::input::Position;
 impl PiApp {
     // ------------------------------------------------------------ dialogs
 
-    /// Re-send the most recent user message.
-    pub(super) fn retry_last(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.status.streaming {
-            self.warn_banner("pi is still working — stop it first");
-            cx.notify();
-            return;
-        }
-        let text = self
-            .conv
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.role == Role::User)
-            .map(|m| m.text())
-            .unwrap_or_default();
-        if text.trim().is_empty() {
-            self.warn_banner("Nothing to retry yet");
-            cx.notify();
-            return;
-        }
-        self.status.streaming = true;
-        self.activity = "Retrying".into();
-        let rollback = super::transport::PromptRollback {
-            text: text.clone(),
-            images: Vec::new(),
-            was_streaming: false,
-        };
-        let id = rpc::client(cx).request("prompt", json!({ "message": text }));
-        self.pending.insert(id, rollback);
-        cx.notify();
-    }
-
     /// Detail view of token and cost accounting, including the last messages.
     pub(super) fn open_stats_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let stats = self.stats.clone();
@@ -141,7 +109,7 @@ impl PiApp {
         });
     }
 
-    /// Read-only view of the pi installation, packages and skills.
+    /// Read-only view of a skill body pi pointed at.
     pub(super) fn open_skill_dialog(
         &mut self,
         name: String,
@@ -172,13 +140,12 @@ impl PiApp {
         });
     }
 
-    /// Skills pi reports for this workspace. `get_commands` is the authority —
-    /// it has already applied pi's discovery rules (project dirs, user dirs,
-    /// package skills) — so the on-disk scan is only a fallback for the window
-    /// before pi answers, or when it is not running.
+    /// Skills pi reports for this workspace. `get_commands` is the authority:
+    /// pi has already applied its discovery rules (project dirs, user dirs,
+    /// package skills), so the client neither scans directories nor adds rows
+    /// pi did not report.
     pub(super) fn skills(&self) -> Vec<model::SkillRef> {
-        let reported: Vec<model::SkillRef> = self
-            .commands
+        self.commands
             .iter()
             .filter(|command| command.is_skill())
             .map(|command| model::SkillRef {
@@ -190,36 +157,81 @@ impl PiApp {
                     command.scope.clone()
                 },
             })
-            .collect();
-        if reported.is_empty() {
-            model::scan_skills(&self.cwd)
-        } else {
-            reported
-        }
+            .collect()
     }
 
+    /// Facts the RPC reports about this connection. Pi's install version,
+    /// packages and MCP servers are deliberately absent: `get_state`,
+    /// `get_session_stats` and `get_commands` do not expose them, and reading
+    /// pi's files to fill the gap would create a second source of truth.
     pub(super) fn open_about_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let info = model::runtime_info(&self.cwd);
         let skills = self.skills();
-        let session_id = self.status.session_id.clone();
+        let models = self.models.len();
+        let commands = self.commands.len();
+        let status = self.status.clone();
+        let stats = self.stats.clone();
         let disconnected = self.disconnected;
         let me = self.me.clone();
         window.open_dialog(cx, move |dialog, _, cx| {
             let theme = cx.theme().clone();
+            let model = status
+                .model
+                .as_ref()
+                .map(|model| format!("{} / {}", model.provider, model.display()))
+                .unwrap_or_else(|| "none selected".to_string());
+            let context = if stats.context_window == 0 {
+                "no context usage reported".to_string()
+            } else {
+                format!(
+                    "{:.0}% of {} used",
+                    stats.percent(),
+                    format_tokens(stats.context_window)
+                )
+            };
             let mut rows = v_flex().gap_1();
             rows = rows
-                .child(field_row(&theme, "pi version", info.version.clone()))
-                .child(field_row(
-                    &theme,
-                    "Default",
-                    format!("{} / {}", info.provider, info.model),
-                ))
+                .child(field_row(&theme, "Model", model))
                 .child(field_row(
                     &theme,
                     "Thinking",
-                    format!("{} · steering {}", info.thinking, info.steering_mode),
+                    if status.thinking_level.is_empty() {
+                        "default".to_string()
+                    } else {
+                        status.thinking_level.clone()
+                    },
                 ))
-                .child(field_row(&theme, "Session", session_id.clone()))
+                .child(field_row(
+                    &theme,
+                    "Steering",
+                    format!(
+                        "{} · follow-up {}",
+                        status.steering_mode, status.follow_up_mode
+                    ),
+                ))
+                .child(field_row(&theme, "Context", context))
+                .child(field_row(
+                    &theme,
+                    "Session",
+                    if status.session_id.is_empty() {
+                        "not started".to_string()
+                    } else {
+                        status.session_id.clone()
+                    },
+                ))
+                .child(field_row(
+                    &theme,
+                    "Session file",
+                    if status.session_file.is_empty() {
+                        "not started".to_string()
+                    } else {
+                        status.session_file.clone()
+                    },
+                ))
+                .child(field_row(
+                    &theme,
+                    "Messages",
+                    status.message_count.to_string(),
+                ))
                 .child(field_row(
                     &theme,
                     "Connected",
@@ -229,31 +241,8 @@ impl PiApp {
                         "yes".to_string()
                     },
                 ))
-                .child(field_row(
-                    &theme,
-                    "Install",
-                    truncate(&info.install_dir, 60),
-                ))
-                .child(field_row(
-                    &theme,
-                    "Settings",
-                    truncate(&info.settings_path, 60),
-                ))
-                .child(divider(&theme));
-            rows = rows.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("PACKAGES ({})", info.packages.len())),
-            );
-            for package in &info.packages {
-                rows = rows.child(
-                    div()
-                        .text_xs()
-                        .font_family(theme.mono_font_family.clone())
-                        .child(package.clone()),
-                );
-            }
+                .child(field_row(&theme, "Models", models.to_string()))
+                .child(field_row(&theme, "Commands", commands.to_string()));
             rows = rows.child(
                 div()
                     .pt_1()
@@ -266,72 +255,54 @@ impl PiApp {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("none found"),
+                        .child("No skills reported by the agent."),
                 );
             }
             for skill in &skills {
                 let name = skill.name.clone();
                 let path = skill.path.clone();
-                let label = format!("{}  ·  {}", skill.name, skill.scope);
-                let me_open = me.clone();
+                let label = if skill.scope.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name} · {}", skill.scope)
+                };
                 rows = rows.child(
                     h_flex()
                         .gap_2()
                         .items_center()
+                        .child(div().flex_1().min_w_0().truncate().child(label))
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .child(label.clone()),
-                        )
-                        .child(
-                            Button::new(format!("skill-{name}"))
-                                .ghost()
-                                .xsmall()
-                                .label("view")
-                                .on_click(move |_: &ClickEvent, window, cx| {
-                                    window.close_dialog(cx);
+                            Button::new(format!("about-skill-{name}"))
+                                .small()
+                                .outline()
+                                .label("View")
+                                .on_click({
+                                    let me = me.clone();
                                     let name = name.clone();
                                     let path = path.clone();
-                                    let _ = me_open.update(cx, |app, cx| {
-                                        app.open_skill_dialog(name, path, window, cx)
-                                    });
+                                    move |_, window, cx| {
+                                        let _ = me.update(cx, |app, cx| {
+                                            app.open_skill_dialog(
+                                                name.clone(),
+                                                path.clone(),
+                                                window,
+                                                cx,
+                                            )
+                                        });
+                                    }
                                 }),
                         ),
                 );
-            }
-            if !info.providers.is_empty() {
-                rows = rows.child(
-                    div()
-                        .pt_1()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("PROVIDERS ({})", info.providers.len())),
-                );
-                for (id, kind, models) in &info.providers {
-                    rows = rows.child(field_row(&theme, id, format!("{kind} · {models} models")));
-                }
             }
             rows = rows.child(
                 div()
                     .pt_1()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("MCP SERVERS ({})", info.mcp_servers.len())),
+                    .child(
+                        "Pi version, packages and MCP servers are not exposed by the RPC protocol.",
+                    ),
             );
-            if info.mcp_servers.is_empty() {
-                rows = rows.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("none configured"),
-                );
-            }
-            for server in &info.mcp_servers {
-                rows = rows.child(field_row(&theme, "server", server.clone()));
-            }
             let dark = theme.mode.is_dark();
             rows = rows.child(
                 h_flex()
@@ -826,81 +797,81 @@ impl PiApp {
         });
     }
 
-    /// A new session seeded from an existing one: pi receives
-    /// `new_session.parentSession` and does the forking itself.
+    /// A new session, optionally seeded from an existing session's transcript.
+    /// pi owns the fork: it receives `new_session.parentSession` and loads the
+    /// file itself. The path is typed because no RPC lists sessions.
     pub(super) fn open_new_session_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut options: Vec<(String, String)> = vec![(String::new(), "Blank session".to_string())];
-        for project in &self.projects {
-            for session in &project.sessions {
-                if session.path.is_empty() {
-                    continue;
-                }
-                if options.iter().any(|(path, _)| path == &session.path) {
-                    continue;
-                }
-                let title = if session.title.is_empty() {
-                    "untitled".to_string()
-                } else {
-                    truncate(&session.title, 52)
-                };
-                options.push((
-                    session.path.clone(),
-                    format!("{} · {}", project.label, title),
-                ));
-            }
-        }
+        let input = self.path_input.clone();
+        input.update(cx, |state, cx| state.set_value("", window, cx));
         let me = self.me.clone();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let rows: Vec<Button> = options
-                .iter()
-                .map(|(path, label)| {
-                    let parent = path.clone();
-                    let me = me.clone();
-                    Button::new(if parent.is_empty() {
-                        "new-blank-session".to_string()
-                    } else {
-                        format!("new-from-{parent}")
-                    })
-                    .ghost()
-                    .small()
-                    .w_full()
-                    .label(label.clone())
-                    .on_click(move |_, window, cx| {
-                        let parent = parent.clone();
-                        let _ = me.update(cx, |app, cx| {
-                            app.begin_session_switch();
-                            let params = if parent.is_empty() {
-                                json!({})
-                            } else {
-                                json!({ "parentSession": parent })
-                            };
-                            rpc::client(cx).request("new_session", params);
-                        });
-                        window.close_dialog(cx);
-                    })
-                })
-                .collect();
+        let first_focus = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let field = input.clone();
+            let open = input.clone();
+            let me = me.clone();
+            if first_focus.replace(false) {
+                field.update(cx, |state, cx| state.focus(window, cx));
+            }
             dialog
                 .title("New session")
-                .w(px(620.))
+                .w(px(560.))
                 .child(
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Continue from an earlier session, or start empty."),
+                        .child(
+                            "Leave the path empty for an empty session, or name a session \
+                             JSONL file to continue from it.",
+                        ),
                 )
-                .child(
-                    div()
-                        .id("new-session-rows")
-                        .v_flex()
-                        .gap_1()
-                        .max_h(px(420.))
-                        .overflow_y_scroll()
-                        .children(rows),
+                .child(Input::new(&field).cleanable(true))
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("new-cancel").outline().label("Cancel")),
+                        )
+                        .child(
+                            Button::new("new-blank")
+                                .outline()
+                                .label("Start empty")
+                                .on_click({
+                                    let me = me.clone();
+                                    move |_, window, cx| {
+                                        let _ = me.update(cx, |app, cx| {
+                                            app.begin_session_switch();
+                                            rpc::client(cx).request("new_session", json!({}));
+                                        });
+                                        window.close_dialog(cx);
+                                    }
+                                }),
+                        )
+                        .child(
+                            DialogAction::new().child(
+                                Button::new("new-start")
+                                    .primary()
+                                    .label("Continue")
+                                    .on_click(move |_, window, cx| {
+                                        let path = open.read(cx).value().trim().to_string();
+                                        let _ = me.update(cx, |app, cx| {
+                                            if path.is_empty() {
+                                                app.banner =
+                                                    Some("Session path is required".into());
+                                            } else {
+                                                app.begin_session_switch();
+                                                rpc::client(cx).request(
+                                                    "new_session",
+                                                    json!({ "parentSession": path }),
+                                                );
+                                            }
+                                            cx.notify();
+                                        });
+                                        window.close_dialog(cx);
+                                    }),
+                            ),
+                        ),
                 )
-                .footer(DialogFooter::new().child(
-                    DialogClose::new().child(Button::new("new-cancel").outline().label("Close")),
-                ))
         });
     }
 
@@ -941,11 +912,7 @@ impl PiApp {
                                         if path.is_empty() {
                                             app.banner = Some("Session path is required".into());
                                         } else {
-                                            app.begin_session_switch();
-                                            rpc::client(cx).request(
-                                                "switch_session",
-                                                json!({ "sessionPath": path }),
-                                            );
+                                            app.switch_session_to(&path, cx);
                                         }
                                         cx.notify();
                                     });

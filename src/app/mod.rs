@@ -101,7 +101,6 @@ enum UiAction {
     AbortBash,
     Reconnect,
     Stats,
-    Retry,
     About,
     CycleModel,
     CycleThinking,
@@ -140,8 +139,6 @@ pub struct PiApp {
     ext_input: Entity<TextareaState>,
     /// Target path for `export_html`, prefilled with the project-relative default.
     export_input: Entity<InputState>,
-    sessions: Vec<model::SessionRef>,
-    projects: Vec<model::ProjectSessions>,
     status_entries: Vec<(String, String)>,
     widgets: Vec<(String, String, Vec<String>)>,
     disconnected: bool,
@@ -167,8 +164,19 @@ pub struct PiApp {
     /// The extension dialog currently in front, if any.
     open_ext_dialog: Option<String>,
     /// Set between asking for another session and its response, so events that
-    /// still belong to the session we are leaving are ignored.
-    switching: bool,
+    /// still belong to the session we are leaving are ignored. Also bumps the
+    /// session generation used to discard stale session-scoped answers.
+    session_switch: model::SessionSwitch,
+    /// Session generation each session-scoped request was sent at, keyed by
+    /// `rpc-N`, so an answer for the session being left is dropped.
+    session_requests: HashMap<String, u64>,
+    /// Editor content when a `clear_queue` went out, keyed by `rpc-N`. Queued
+    /// text is only written back when the editor still holds this content.
+    queue_snapshots: HashMap<String, String>,
+    /// The Esc/Stop flow currently running, so it stays `clear_queue` → `abort`.
+    stop: model::StopFlow,
+    /// Session-scoped answers dropped because a switch had started.
+    stale_responses: usize,
     /// Last response that arrived for a request we no longer track.
     last_late_response: Option<String>,
     late_responses: usize,
@@ -312,8 +320,6 @@ impl PiApp {
             compact_input,
             ext_input,
             export_input,
-            sessions: Vec::new(),
-            projects: Vec::new(),
             status_entries: Vec::new(),
             widgets: Vec::new(),
             disconnected: launch_error.is_some(),
@@ -328,7 +334,11 @@ impl PiApp {
             pending: HashMap::new(),
             ext_requests: model::ExtRequestTable::default(),
             open_ext_dialog: None,
-            switching: false,
+            session_switch: model::SessionSwitch::default(),
+            session_requests: HashMap::new(),
+            queue_snapshots: HashMap::new(),
+            stop: model::StopFlow::default(),
+            stale_responses: 0,
             last_late_response: None,
             late_responses: 0,
             me: cx.entity().downgrade(),

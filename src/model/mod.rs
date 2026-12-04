@@ -12,8 +12,7 @@ mod conversation;
 mod message;
 mod meta;
 mod policy;
-mod runtime;
-mod session;
+mod skills;
 #[cfg(test)]
 mod tests;
 mod usage;
@@ -25,7 +24,6 @@ pub(crate) use conversation::*;
 pub(crate) use message::*;
 pub(crate) use meta::*;
 pub(crate) use policy::*;
-pub(crate) use runtime::*;
-pub(crate) use session::*;
+pub(crate) use skills::*;
 pub(crate) use usage::*;
 pub(crate) use value::*;
