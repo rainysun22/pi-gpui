@@ -521,3 +521,36 @@ mod tests {
         assert_eq!(ago(0.0, 3.0 * 86_400_000.0), "3d");
     }
 }
+
+#[cfg(test)]
+mod real_store {
+    use super::*;
+
+    /// Manual check against a real store: `PI_GPUI_REAL_STORE=… cargo test
+    /// real_store -- --ignored --nocapture`. Ignored so CI never depends on a
+    /// developer's session history.
+    #[test]
+    #[ignore]
+    fn scans_the_developer_store() {
+        let root = std::env::var("PI_GPUI_REAL_STORE").expect("set PI_GPUI_REAL_STORE");
+        let index = scan(Path::new(&root));
+        eprintln!(
+            "files={} sessions={} diagnostics={}",
+            index.files,
+            index.sessions.len(),
+            index.diagnostics.len()
+        );
+        for session in index.sessions.iter().take(5) {
+            eprintln!(
+                "{} | {} | {} | {} msg | {}",
+                session.id,
+                session.project(),
+                session.label(),
+                session.messages,
+                ago(session.modified, now_ms())
+            );
+        }
+        assert!(!index.sessions.is_empty());
+        assert!(index.sessions.iter().all(|session| !session.id.is_empty()));
+    }
+}
