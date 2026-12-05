@@ -6,6 +6,7 @@
   下文简写为 `pi/`（例：`pi/docs/rpc-commands.md:155`）。
 - 审计日期：2026-12-04（首版）／2026-12-04（修订）
 - 审计性质：**只读**。未修改 Pi Agent，未修改本仓库业务代码，未新增 RPC 方法，未通过读写 Pi 内部文件补齐任何能力。
+- 第四轮修订（同日）：产品约束改为**禁止任何扩展**（含客户端自带的桥扩展），接入方案换成“只读解析 pi 的会话存储 / settings.json / models.json / trust.json + 一次 `pi --version`”，见 §8；第三轮以下文字保留为审计记录。
 - 第三轮修订（同日）：G1/G3(读)/G5/G6/G7/G8/G9 与“Pi 版本”已按本文推荐的官方通道落地——`extensions/pi-gpui-bridge.ts`（由 `src/bridge.rs` 内置、默认以 `-e` 传入）回传会话列表 / cwd / settings / 信任 / 已注册 MCP，本客户端再对 `pi --version`、`pi mcp list --json`、`pi auth check --provider <p> --json` 做一次性只读探测。§3 相应行已改为“已实现”，实现明细见 `docs/rpc-feature-matrix.md`。
 - 修订说明：本文直接采用已完成的两轮审计（`docs/rpc-coverage-audit.md`、`docs/official-feature-gap-audit.md` 与 G1–G19 结论）作为依据，**不重新开展审计**；本次只修正判断口径、接入结论与优先级，并删除“没有专用 RPC 就要求新增 RPC”的旧推理。
 - 关联文档：`docs/rpc-coverage-audit.md`（33 条命令的覆盖情况）、`docs/official-feature-gap-audit.md`（交互面差异）。
@@ -413,3 +414,19 @@
 1. 五条扩展通道（G1/G5/G6/G10 + G3/G8/G11 的只读部分）全部**实测可用**，接入障碍只剩下“扩展命令结果如何回传”，而该问题已由 `entry_appended` / `sendMessage` / `notify` 解决。
 2. 仍需 CLI 的只剩三项：认证状态（G7）、MCP **连接状态**（G8）、Pi 版本（G11 版本号）。
 3. 仍为 L3（无官方受支持方式）的：`get_state.autoRetryEnabled`（G4）、命令/技能正文（G13），以及删除/导入/JSONL 导出/包管理/`/share`/`/bug` 等仅交互式能力。
+
+## 8. 第四轮修订：改为“只读文件”路线（当前实现）
+
+新的产品约束取消了扩展通道（**不得安装、加载或依赖任何 Extension，包括本客户端自带的桥扩展**），因此本文 §5 里以“扩展回传”为主线的接入方案不再适用。当前实现改为**只读解析 pi 自己的文件 + 官方只读 CLI**，仍然不写任何文件、不模拟 pi 的合并与信任逻辑：
+
+| 能力 | 当前做法 | 只读来源 | 代码 |
+| --- | --- | --- | --- |
+| 会话列表 / 搜索 / 排序 / 分组 | 本地只读索引器：解析会话头、最后一条 `session_info`、消息数、首条用户文本；按 cwd 分组、按最后活动倒序；点击发 `switch_session` | `<agentDir>/sessions/*/*.jsonl` | `src/session_index.rs`、`src/app/panes.rs::session_list` |
+| 会话 cwd | 取会话头 `cwd` 作为该会话目录；无法确认时显示 `unknown`，绝不用启动目录冒充 | 同上（header `cwd`） | `src/session_index.rs`、`src/app/actions.rs::open_session` |
+| Pi 设置（只读、不合并） | 全局与项目两份 `settings.json` 并列展示原始值，文档键优先、未知键保留；项目区在未信任时标注“pi 仅在信任时应用” | `<agentDir>/settings.json`、`<cwd>/.pi/settings.json` | `src/pi_files.rs` |
+| 自定义 provider（只读） | 只展示 `baseUrl` / `api` / model id，`apiKey` 从不读取 | `<agentDir>/models.json` | `src/pi_files.rs::Provider` |
+| 项目信任（三态） | 逐级向上找最近条目：`true`/`false`/`null`/缺记录/坏文件 → trusted / not trusted / unknown（含原因），并列出受信任门控的资源 | `<agentDir>/trust.json` | `src/pi_files.rs::trust_in` |
+| Pi 版本 | 连接时各一次 `pi --version` | 官方只读 CLI | `src/pi_files.rs::load_async`、`src/rpc.rs::run_once` |
+| GPUI 自身设置 | 主题、字号、面板可见性，写入应用自己的配置文件，与 pi 配置完全分离 | `%APPDATA%\pi-gpui\settings.json` | `src/model/prefs.rs` |
+
+因此 §5 中依赖扩展的 G1/G5/G6/G3 结论改为“**自读文件已实现**”，G7（认证）、G8（MCP 连接状态）、G11 的 packages 列为不接（需要额外进程或扩展）。§1.3 的“RPC 没有专用能力”清单本身仍成立——只是本客户端选择用只读文件而不是扩展来补齐，符合“Pi 是唯一 Runtime、不实现第二套逻辑”的边界。

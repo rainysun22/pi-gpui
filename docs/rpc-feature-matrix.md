@@ -1,8 +1,8 @@
 # Pi 能力 ↔ GPUI 实现总表
 
-- 基准：Pi Agent **1.7.0**（`C:/Users/Liuzifeng/.pi/agent/install/releases/1.7.0/…/pi-coding-agent`）+ 本仓库 `master @ a05a216`（含未提交的压缩暂存 + 桥扩展接入改动）。
-- 桥扩展 `extensions/pi-gpui-bridge.ts` 由本客户端内置（`src/bridge.rs` 用 `include_str!` 编译进二进制），默认写到 `%APPDATA%\pi-gpui\` 并以 `-e` 传给 pi；About 面板可显式安装到 `~/.pi/agent/extensions/`（供终端 pi 共用，可移除）。所有回传都走 pi 的扩展 UI 子协议 `notify`，前缀 `pi-gpui:json:`，本客户端只解析、不猜。
-- 判断口径沿用 `docs/rpc-capability-gap-audit.md`：**Pi 是唯一 Runtime；优先 RPC；RPC 没有就走官方 Extensions API / CLI / Extension UI / SDK；都没有才记为暂不支持，不自行实现。**
+- 基准：Pi Agent **1.7.0**（`C:/Users/Liuzifeng/.pi/agent/install/releases/1.7.0/…/pi-coding-agent`）+ 本仓库 `master @ 41d4c42` + 未提交改动。
+- **本客户端不加载任何扩展、不传 `-e`**：会话存储、设置与信任由本地只读读取（`src/session_index.rs`、`src/pi_files.rs`），运行时交互仍只有 JSON-RPC；`pi --version` 是唯一额外调用的官方只读 CLI。
+- 判断口径：**Pi 是唯一 Runtime；运行时优先 RPC；pi 自己的配置文件与会话存储可只读解析（不写）；不得引入扩展、CLI 管理面或第二套逻辑；没有任何官方读法时记为不接。**
 - 行内 `pi/…` 指 Pi 安装目录，`src/…` 指本仓库代码（含行号）。
 
 | 功能 | GPUI 是否已实现 | GPUI 通过什么方式实现 | 未实现时：官方推荐做法 | 我们的判断 |
@@ -28,8 +28,8 @@
 | 会话 · 按路径切换 | ✅ | `switch_session`（`src/app/dialogs.rs:833`、`src/app/actions.rs:374`） | — | 已达标（无列表，只能手输路径） |
 | 会话 · fork / clone | ✅ | `fork` + `get_fork_messages` / `clone`（`src/app/dialogs.rs:882`、`:911`、`src/app/actions.rs:84`、`:89`） | — | 已达标 |
 | 会话 · 改名 | ✅ | `set_session_name` + `session_info_changed` 事件（`src/app/dialogs.rs:618`、`:661`、`src/app/mod.rs:399`） | — | 已达标 |
-| 会话 · 列表 / 搜索 / 排序 / 最近会话 | ✅ | 桥扩展 `pi-gpui:sessions` → `SessionManager.listAll(getSessionDir())` 按 `modified` 倒序取前 80 条，经 `notify` 回传（`extensions/pi-gpui-bridge.ts`）；客户端 `apply_bridge_payload` 收下（`src/app/actions.rs:440`），侧栏渲染 + 过滤框（`src/app/panes.rs:196`、`:374`），点击发 `switch_session` | Extensions API：`SessionManager.list(cwd, sessionDir?)` / `listAll()`（`pi/dist/core/session-manager.d.ts:415`、`:420-421`） | 已达标：列表来自 pi，客户端只排序与展示 |
-| 会话 · 当前 cwd 跟随会话 | ✅ | 同一回传里的 `cwd` 覆盖 `self.cwd`（`src/app/actions.rs:440`）；切换 / 新建 / fork 成功后主动重问（`src/app/transport.rs:770`） | Extensions API `ctx.sessionManager.getCwd()`（`pi/dist/core/session-manager.d.ts:178`、`:250`） | 已达标 |
+| 会话 · 列表 / 搜索 / 排序 / 分组 / 最近会话 | ✅ | 只读索引器 `src/session_index.rs::scan` 读 `<agentDir>/sessions/*/*.jsonl`，只解析会话头（`id`/`cwd`/`timestamp`）+ 最后一条 `session_info` 名称 + 消息数 + 首条用户文本；`src/app/panes.rs::session_list` 按文件 cwd 分组、按最后活动倒序渲染，`session_filter` 过滤，点击 `open_session` → `switch_session`（`src/app/actions.rs`） | RPC 无会话枚举；官方文档的替代方式是 Extensions API（本任务禁止加载任何扩展） | 已达标：只读索引，不写、不猜、不改源文件 |
+| 会话 · cwd 跟随会话 | ✅ | 会话头里的 `cwd` → `IndexedSession::cwd` → `session_cwd`；侧栏 `workdir_line` 显示启动目录，并与 `session …` 并列（不同才显示），未知时显示 `unknown`；切换/新建/fork 后清空并重新匹配（`src/app/transport.rs`、`src/app/actions.rs::open_session`） | RPC 无 cwd 字段 | 已达标：绝不用启动目录冒充会话目录 |
 | 会话 · 删除 | ❌ | — | 仅交互式：`/resume` 选择器删除（`pi/docs/sessions.md:34`；拒绝删当前会话、优先回收站，`pi/dist/modes/interactive/components/session-selector.js:344`、`:573`） | **不接**：自删文件即重复实现，保留在 TUI |
 | 会话 · 导入（保留 id 与 cwd） | ❌ | — | 仅交互式 `/import`（`pi/docs/sessions.md:31`）或 SDK | **不接**：`switch_session` 语义不同，自建导入会造出第二套会话管理 |
 | 会话 · JSONL 导出 | ❌ | 只接了 `export_html`（`src/app/dialogs.rs:676`、`:742`） | 仅交互式 `/export`（HTML 或 JSONL，`pi/docs/slash-commands.md:38`） | **不接**：自拼 JSONL 属重复实现 |
@@ -43,19 +43,19 @@
 | 扩展 · 自定义 header/footer/custom screen 组件 | ❌ | — | 无（组件模型绑定 TUI，`pi/docs/tui.md`） | **不接**：Extension UI 的对话框/通知已覆盖等价需求 |
 | 资源 · Skills / Commands 列表（名称·描述·来源·路径） | ✅ | `get_commands` 元数据，About 面板展示（`src/app/transport.rs:154`、`src/app/dialogs.rs:136`） | — | 已达标（正文不读，见下行） |
 | 资源 · 技能/命令正文查看 | ❌ | — | 无 RPC，且不提供资源正文读取入口（`pi/docs/rpc-commands.md:788` 只给 `path`） | **暂不支持**：不自读文件，等官方 `read_resource` 类接口 |
-| 设置 · 只读当前生效值（本机 7 键） | ✅ | 桥扩展 `pi-gpui:env` → `pi.getSettings()`，About 面板 `SETTINGS (n)` 区逐键展示（`src/app/dialogs.rs:356`） | Extensions API `pi.getSettings()`（合并后生效值，受项目信任影响） | 已达标：只读，不写 settings |
-| 设置 · 编辑 / `pi config` 资源开关 | ❌ | — | 仅 TUI `/settings`（`pi/docs/slash-commands.md:11`）；`pi config` 是 TUI 选择器且只覆盖 package 资源（`pi/docs/cli.md:269`） | **不接**：自写 settings 即第二套配置系统 |
-| 信任 · 项目信任判定 | ✅ | 桥扩展 `pi-gpui:env` → `ctx.isProjectTrusted()`，About 面板 `Project trusted` 行（`src/app/dialogs.rs:231`），未回传时显示 `not reported` | Extensions API `ctx.isProjectTrusted()`（`pi/dist/core/extensions/types.d.ts:263`） | 已达标：只读判定 |
+| 设置 · pi 配置只读展示（global + project，原始值） | ✅ | `src/pi_files.rs::load` 读 `<agentDir>/settings.json` 与 `<cwd>/.pi/settings.json`：`SettingsFile::rows` 文档键优先、未知键保留、值原样 JSON；设置对话框 `PI SETTINGS · GLOBAL` / `PI SETTINGS · PROJECT` 两区并列展示（`src/app/dialogs.rs::open_settings_dialog`）；不合并、不写回，项目区在未信任时标注「pi 仅在信任时应用」 | 无 RPC；官方无读取入口 | 已达标：展示来源与原文，不伪装运行时生效值 |
+| 设置 · 自定义 provider（`models.json` 只读） | ✅ | `src/pi_files.rs::Provider` 只取 `providers.<name>.baseUrl` / `api` / `models[].id`（排序），`apiKey` 从不读取；对话框 `MODELS.JSON (READ-ONLY)` 区 | 无 RPC | 已达标：不读密钥 |
+| 设置 · 编辑
+| 信任 · 项目信任判定（三态） | ✅ | `src/pi_files.rs::trust_in` 只读 `<agentDir>/trust.json`：逐级向上找最近条目，`true`/`false`/`null`/缺记录/坏文件分别映射为 trusted / not trusted / unknown（含原因）；对话框 `PROJECT TRUST (READ-ONLY)` 展示判定、store 路径、受影响资源（`resources()`），并说明 `--approve` 只是本次启动 | 无 RPC；官方信任库见 `pi/dist/core/trust-manager.js` | 已达标：不写、不批准、不把未知当已信任 |
 | 信任 · 持久化写入 | ❌ | — | 仅 `/trust` 或启动参数 `-a/--approve`、`-na/--no-approve`（`pi/docs/security.md:27-35`） | **不接**：不写信任库 |
-| 认证 · 状态查询 | ✅ | 客户端对去重后的 provider 逐个跑 `pi auth check --provider <p> --json`（`src/cli.rs:19`、`src/rpc.rs:448`），解析在 `src/model/cli.rs:116`，About 面板 `CREDENTIALS (n)` 区（`src/app/dialogs.rs:322`） | CLI `pi auth check --provider <p> --json`（`pi/docs/cli.md:321-336`） | 已达标：只读探测，不回传密钥 |
+| 认证 · 状态查询 | ❌ | — | CLI `pi auth check --provider <p> --json`（`pi/docs/cli.md:321-336`） | **本轮不接**：需另起官方 CLI，与四项基础能力无关 |
 | 认证 · 登录 / 登出 | ❌ | — | CLI `pi auth login` / `pi auth logout <provider>`，需交互终端（`--api-key`、`--no-browser`，`pi/docs/cli.md:321-341`） | **不接**：长连接内无法完成交互流程 |
-| MCP · 服务器列表与连接状态 | ✅ | CLI `pi mcp list --json` → `parse_mcp`（`src/model/cli.rs:103`），About 面板 `MCP SERVERS (n)` 优先显示连接状态（`src/app/dialogs.rs:286`） | CLI `pi mcp list --json`（`pi/docs/cli.md:352`） | 已达标：状态只来自 CLI |
-| MCP · 已注册配置 | ✅ | 桥扩展 `pi-gpui:env` → `pi.getMcpServers()`；CLI 未报时兜底显示 `registered · <transport>`（`src/app/dialogs.rs:286`） | Extensions API `pi.getMcpServers()`（只给已注册项，无 `state`/`tools`） | 已达标：仅在 CLI 无数据时兜底 |
+| MCP · 服务器列表与连接状态 | ❌ | — | CLI `pi mcp list --json`（`pi/docs/cli.md:352`）或扩展 `pi.getMcpServers()` | **本轮不接**：需额外进程或扩展 |
+| MCP · 已注册配置 | ❌ | — | 扩展 `pi.getMcpServers()`（本任务禁止加载扩展） | **本轮不接**：只随信任状态提示项目 `mcp.json` 是否存在 |
 | MCP · 增删 / OAuth / exposure | ❌ | — | CLI `pi mcp add` / `remove` / `login` / `logout`，或 TUI `/mcp`（`pi/docs/mcp.md:86-103`） | **不接**：OAuth 需交互，写配置属第二套管理 |
-| 运行环境 · Pi 版本 | ✅ | CLI `pi --version` → `parse_version`（`src/model/cli.rs:93`），About 面板 `Pi version` 行（`src/app/dialogs.rs:224`） | CLI `pi --version`（`pi/docs/cli.md:249`） | 已达标：只在连接 / 手动刷新时探测，不轮询 |
-| 运行环境 · packages 列表 | ✅ | 桥扩展 `pi-gpui:env` → `pi.getSettings().packages`，About 面板 `Packages` 行（`src/app/dialogs.rs:224` 区段）；不解析 `pi list` 纯文本 | `pi list` 或 `pi.getSettings().packages`（已实测 4 项） | 已达标：只列 source |
+| 运行环境 · Pi 版本 | ✅ | 一次 `pi --version`（官方只读 CLI，`src/pi_files.rs::load_async` 经 `src/rpc.rs::run_once`），对话框 `Pi version` 行 | CLI `pi --version`（`pi/docs/cli.md:249`） | 已达标：每次连接一次，不轮询 |
+| 运行环境 · packages 列表 | ❌ | — | `pi list`（纯文本，无 JSON）或扩展 `pi.getSettings().packages` | **本轮不接**：无机器可读的官方入口 |
 | 运行环境 · packages 安装 / 更新 | ❌ | — | `pi install` / `remove` / `update`（`pi/docs/cli.md:254-299`） | **不接**：写用户配置 + 自更新风险 |
-| 运行环境 · 桥扩展安装 / 移除 | ✅ | 客户内置扩展副本（`src/bridge.rs`），默认 `-e` 私有副本；About 面板按钮安装到 / 移除自 `~/.pi/agent/extensions/`（`src/app/dialogs.rs:440`、`:457`；`UiAction::InstallBridge`/`RemoveBridge` → `src/app/actions.rs:494`、`:508`）；文件头带版本戳，非本客户端写的文件拒绝删除 | `pi/docs/extensions.md:11`（正式位置 `~/.pi/agent/extensions/`） | 默认不写用户配置，全局安装是显式选择 |
 | 运行环境 · 累计修改文件统计 | ❌ | — | 无字段 | **不接**：可由工具卡片自行推导，非核心 |
 | 运维 · `/share`、`/bug` | ❌ | — | 仅交互式 TUI（`pi/docs/slash-commands.md:39`、`:43`） | **不接**：非核心 |
 | 运维 · 主题、快捷键 | ✅ | 本地（主题切换与 GPUI 键位，`src/app/dialogs.rs:136` 的主题按钮、`src/app/mod.rs` 的按键绑定） | 官方 `pi/docs/themes.md`、`pi/docs/keybindings.md` 只描述 TUI | 已达标：桌面端本地实现属客户端职责 |
