@@ -7,13 +7,12 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 mod block;
-mod bridge;
-mod cli;
 mod compaction;
 mod conversation;
 mod message;
 mod meta;
 mod policy;
+mod prefs;
 mod skills;
 #[cfg(test)]
 mod tests;
@@ -21,13 +20,12 @@ mod usage;
 mod value;
 
 pub(crate) use block::*;
-pub(crate) use bridge::*;
-pub(crate) use cli::*;
 pub(crate) use compaction::*;
 pub(crate) use conversation::*;
 pub(crate) use message::*;
 pub(crate) use meta::*;
 pub(crate) use policy::*;
+pub(crate) use prefs::*;
 pub(crate) use skills::*;
 pub(crate) use usage::*;
 pub(crate) use value::*;

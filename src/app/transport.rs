@@ -636,10 +636,8 @@ impl PiApp {
                 if let Some(commands) = data.get("commands").and_then(|m| m.as_array()) {
                     self.commands = commands.iter().map(CmdInfo::from_value).collect();
                 }
-                // The bridge is only usable once pi lists its commands; ask for
-                // the facts it can report and for the CLI-only ones.
-                self.request_bridge(cx);
-                self.probe_cli(cx);
+                // Command names come from pi; the files it keeps are read
+                // separately (see `load_facts`) and never over the protocol.
             }
             "get_available_thinking_levels" => {
                 if let Some(levels) = data.get("levels").and_then(|m| m.as_array()) {
@@ -767,7 +765,8 @@ impl PiApp {
                     // A fresh session starts with its own entry log.
                     self.load_entries(true, cx);
                     // The session store now has a new "most recent" entry.
-                    self.request_sessions(cx);
+                    self.session_cwd = None;
+                    self.refresh_sessions(cx);
                     self.activity.clear();
                     self.say("Session switched");
                 } else {
@@ -885,13 +884,8 @@ impl PiApp {
         }
         match method.as_str() {
             "notify" => {
-                // The bridge reports protocol facts (session store, cwd, trust,
-                // settings) as JSON behind a marker instead of prose.
-                let raw = model::s(value, "message");
-                if let Some(payload) = model::parse(&raw) {
-                    self.apply_bridge_payload(payload, cx);
-                    return;
-                }
+                // Prose only: this client never decodes protocol facts out of
+                // a notify payload (settings and sessions are read from disk).
                 let prefix = match model::s(value, "notifyType").as_str() {
                     "warning" => "Warning: ",
                     "error" => "Error: ",

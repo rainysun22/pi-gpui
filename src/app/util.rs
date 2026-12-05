@@ -176,3 +176,28 @@ pub(super) fn dash(value: &str) -> String {
         value.to_string()
     }
 }
+
+/// A small uppercase heading used inside the settings dialog.
+pub(super) fn section(theme: &Theme, title: &str) -> Div {
+    div()
+        .pt_2()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(title.to_string())
+}
+
+/// A muted note line.
+pub(super) fn note(theme: &Theme, text: &str) -> Div {
+    div()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(text.to_string())
+}
+
+/// A warning-coloured note line (trust, unverified state).
+pub(super) fn note_warning(theme: &Theme, text: &str) -> Div {
+    div()
+        .text_xs()
+        .text_color(theme.warning)
+        .child(text.to_string())
+}

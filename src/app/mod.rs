@@ -102,10 +102,8 @@ enum UiAction {
     Reconnect,
     Stats,
     About,
-    /// Copy the bridge extension into pi's global extensions directory.
-    InstallBridge,
-    /// Remove the bridge from that directory.
-    RemoveBridge,
+    /// Pick the directory pi runs in (restarts the child in it).
+    PickWorkdir,
     CycleModel,
     CycleThinking,
     CopyLastReply,
@@ -120,18 +118,22 @@ pub struct PiApp {
     models: Vec<model::ModelInfo>,
     thinking_levels: Vec<String>,
     commands: Vec<CmdInfo>,
-    /// Session store as reported by the bridge extension (`pi-gpui:sessions`).
-    sessions: Vec<model::SessionEntry>,
-    /// Refusal the bridge reported for the store (never a local guess).
-    sessions_error: String,
-    /// cwd, project trust, effective settings and packages (`pi-gpui:env`).
-    env: Option<model::EnvFacts>,
-    /// Facts only the pi CLI can answer: version, MCP state, credentials.
-    cli: model::CliFacts,
-    /// True while the CLI probe runs, so it is only started once per refresh.
-    cli_probing: bool,
-    /// True when pi discovers our bridge file in its global extensions dir.
-    bridge_global: bool,
+    /// Read-only index of pi's session store (`crate::session_index`).
+    sessions: Vec<crate::session_index::IndexedSession>,
+    /// Files the last scan skipped and why (never a silent drop).
+    index_diagnostics: Vec<String>,
+    /// How many session files the last scan looked at.
+    index_files: usize,
+    /// cwd pi reported for the open session, when it could be confirmed.
+    session_cwd: Option<String>,
+    /// Read-only view of pi's settings, models and trust store.
+    pi_config: Option<crate::pi_files::PiConfig>,
+    /// `pi --version`, when the CLI answered.
+    pi_version: Option<String>,
+    /// GPUI's own preferences, stored separately from pi's settings.
+    prefs: model::Prefs,
+    /// True while a background scan of pi's files runs.
+    facts_loading: bool,
     /// Search text for the session list.
     session_filter: Entity<InputState>,
     tree: Vec<EntryInfo>,
@@ -322,11 +324,13 @@ impl PiApp {
             thinking_levels: Vec::new(),
             commands: Vec::new(),
             sessions: Vec::new(),
-            sessions_error: String::new(),
-            env: None,
-            cli: model::CliFacts::default(),
-            cli_probing: false,
-            bridge_global: crate::bridge::is_global_installed(),
+            index_diagnostics: Vec::new(),
+            index_files: 0,
+            session_cwd: None,
+            pi_config: None,
+            pi_version: None,
+            prefs: model::Prefs::load(),
+            facts_loading: false,
             session_filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions")),
             tree: Vec::new(),
             entries: Vec::new(),
@@ -433,6 +437,13 @@ impl PiApp {
             app.attach_events(events, window, cx);
         }
 
+        // GPUI's own settings are applied before the first paint and are
+        // stored apart from pi's configuration (see `model::Prefs`).
+        app.show_sidebar = app.prefs.show_sidebar;
+        app.show_inspector = app.prefs.show_inspector;
+        app.apply_appearance(cx);
+        app.load_facts(cx);
+
         let composer = app.composer.clone();
         composer.update(cx, |state, cx| state.focus(window, cx));
         app.refresh(cx);
@@ -441,6 +452,33 @@ impl PiApp {
             None => app.banner = None,
         }
         app
+    }
+}
+
+impl PiApp {
+    /// Apply the stored theme mode and text scale to the theme.
+    pub(super) fn apply_appearance(&self, cx: &mut Context<Self>) {
+        let mode = if self.prefs.dark() {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        Theme::change(mode, None, cx);
+        let font = px(self.prefs.font_size);
+        let mono = px(self.prefs.mono_font_size);
+        Theme::update(cx, |theme| {
+            theme.font_size = font;
+            theme.mono_font_size = mono;
+        });
+    }
+
+    /// Persist GPUI's preferences. Failures only warn: a read-only config
+    /// directory must not stop the user from changing the theme.
+    pub(super) fn save_prefs(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.prefs.save() {
+            self.warn_banner(format!("Could not save GPUI settings: {error}"));
+        }
+        self.apply_appearance(cx);
     }
 }
 

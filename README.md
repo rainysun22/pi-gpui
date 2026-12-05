@@ -20,12 +20,25 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 
 **Sessions**
 
-- Sidebar list of the session store (newest first, filterable) fed by the bridge
-  extension; one click switches by path. Without the bridge the sidebar falls back to
-  the current session file plus `Switch session…`.
+- Sidebar list of the session store, read straight from disk by a read-only indexer
+  (`src/session_index.rs`): it walks `<agentDir>/sessions/*/*.jsonl`, reads the header
+  (`id`, `cwd`, `timestamp`), the last `session_info` name, the message count and the
+  first user text, and nothing else. Rows are grouped by the cwd each file records,
+  sorted by last activity, filterable, and a click sends `switch_session` with the path.
+- Files that are partial, malformed or not a session are skipped with a visible
+  diagnostic instead of being silently dropped, and duplicates are collapsed by id
+  keeping the newer file. The indexer never writes to the store.
 - New (optionally from an earlier transcript), clone, switch-by-path, fork-from-message,
   session renaming, HTML export, manual and automatic compaction, copy of the
   authoritative last reply.
+
+**Working directory**
+
+- pi is started with `Command::current_dir`; the absolute path is recorded and shown in
+  the sidebar, the settings dialog and the header. `cd` opens a directory picker and
+  restarts the child there.
+- Opening a session shows that session's own cwd from its header — never the launch
+  directory borrowed as a stand-in. When pi cannot confirm it, the row says `unknown`.
 
 **Inspector**
 
@@ -55,47 +68,34 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 - Reconnect after pi exits, with the transport failure surfaced in the banner instead
   of only on stderr.
 
-**Runtime info**
+**Settings and trust (read-only)**
 
-The gear menu shows what pi reports: the active model, thinking level, steering/follow-up
-modes, context usage, session id and file, message count, connection state, the number of
-available models and commands, and a skills browser fed by `get_commands` (name, scope and
-the resolved path; the body is not part of the protocol, so there is no viewer). It also
-shows the working directory, pi's version, project trust, packages, the session count,
-MCP servers with their connection state, per-provider credential status and the effective
-settings. None of it is read from pi's files: every line comes from the RPC, the bridge
-extension below, or an official pi command run once per connection.
+The gear icon opens one dialog with two separate halves:
 
-Session listing is not part of the RPC either, so it also comes from the bridge extension.
-Likewise there is no retry-last-turn command: `Abort retry` cancels pi's own automatic
-retries.
+- *pi*: the resolved paths and raw contents of `<agentDir>/settings.json` and the
+  project `.pi/settings.json` (documented keys first, unknown keys kept, values exactly
+  as written), custom providers from `models.json` (endpoint, api and model ids only —
+  `apiKey` is never read), the session store location, `pi --version`, and project trust
+  from `<agentDir>/trust.json` together with the resources that depend on it. Global and
+  project values are shown side by side, never merged into a claimed "effective" value,
+  and nothing is written back.
+- *GPUI*: theme, text size, panel visibility and the app's own config file. Those live in
+  `%APPDATA%\pi-gpui\settings.json` (`$XDG_CONFIG_HOME/pi-gpui` elsewhere) and never
+  touch pi's configuration.
 
-**Bridge extension**
+Trust is reported as trusted / not trusted / unknown straight from pi's store. The client
+never approves a project, never creates or edits `trust.json`, and never reads a one-shot
+`--approve` flag as persistent trust. When the state is unknown or negative, the dialog
+names the resources pi therefore skips.
 
-pi's RPC does not expose the session store, the effective settings, project trust, the
-current cwd, the pi version or MCP state. pi's own docs answer that with an extension
-(`docs/extensions.md`, "Session discovery"), so the client ships one:
-`extensions/pi-gpui-bridge.ts`, compiled into the binary by `src/bridge.rs`. On the first
-connection the client writes a stamped copy to `%APPDATA%\pi-gpui\pi-gpui-bridge.ts`
-(`$XDG_DATA_HOME/pi-gpui` elsewhere) and passes it with `-e`, so nothing the user
-configured is touched and nothing is left behind outside our own data directory.
+**No extensions**
 
-The extension registers two read-only commands, `pi-gpui:sessions` and `pi-gpui:env`. It
-answers them from `SessionManager.listAll(...)`, `pi.getSettings()`,
-`ctx.isProjectTrusted()`, `pi.getMcpServers()` and `ctx.sessionManager.getCwd()`, and
-reports back through the extension-UI `notify` channel with a `pi-gpui:json:` marker. The
-client parses that marker and nothing else; a pi without the bridge simply reports less.
+The client loads no project extensions and passes no `-e` flag: every line it shows is
+either an RPC answer or a read-only read of pi's own files (`settings.json`,
+`.pi/settings.json`, `models.json`, `trust.json`, the session store). Nothing is inferred
+with a second implementation of pi's config merging, trust policy or session management.
 
-`Install bridge into pi` in the runtime dialog copies the same file into
-`~/.pi/agent/extensions/`, which makes `/pi-gpui:sessions` available to the user's
-terminal pi as well; while it is installed the client stops passing `-e` so the extension
-is not registered twice. `Remove bridge from pi` deletes it again, and only files carrying
-our version stamp are ever removed.
-
-Version, MCP connection state and credential status come from the pi CLI instead
-(`pi --version`, `pi mcp list --json`, `pi auth check --provider … --json`) — official
-commands that pi documents for use outside a session. They are spawned once per
-connection and on `Refresh`, never polled.
+`Abort retry` cancels pi's own automatic retries; there is no retry-last-turn command.
 
 ## Keyboard
 
@@ -150,9 +150,10 @@ a tool-execution approval.
 
 Skills are listed only from pi's `get_commands` response (`source: "skill"`, with the
 exact `SKILL.md` path pi resolved), so the app shows what the agent actually loaded. The
-client scans no skill directories, opens no skill files (the RPC has no body command),
-reads no `settings.json`/`auth.json`/`models-store.json`/`mcp.json`, and keeps no second
-copy of pi's configuration.
+client scans no skill directories and opens no skill files (the RPC has no body command).
+
+`--approve-project` is a one-shot launch flag for the child process; it is not persistent
+trust and the app never writes it into pi's store.
 
 ### Exporting
 
@@ -163,10 +164,12 @@ the file. Afterwards the inspector offers `Open` and `Locate` for the exported f
 ## Layout
 
 ```
-src/main.rs    bootstrap: gpui_kit::init + window
-src/rpc.rs     child process, JSONL transport, request ids, base64
-src/model/     protocol → render model (messages, blocks, tools, stats, commands, skills)
-src/app/       view: header, sidebar, transcript, composer, inspector, dialogs, actions
+src/main.rs            bootstrap: gpui_kit::init + window
+src/rpc.rs             child process, JSONL transport, request ids, base64
+src/session_index.rs   read-only session-store indexer (header, title, messages, mtime)
+src/pi_files.rs        read-only pi config/trust readers + background fact scan
+src/model/             protocol → render model; `prefs.rs` is this app's own settings
+src/app/               view: header, sidebar, transcript, composer, inspector, dialogs
 ```
 
 State lives in one `PiApp` entity; `MessageScroller` handles variable-height rows;
@@ -178,10 +181,12 @@ all colours, radii and fonts come from `cx.theme()`.
 cargo test
 ```
 
-`src/model.rs` covers message parsing, streaming deltas, tool execution folding,
-compaction events, extension-UI cancel payloads, command metadata, bridge payloads
-(sessions, env, malformed markers) and CLI output (`--version`, `mcp list --json`,
-`auth check --json`). `src/bridge.rs` covers the stamped extension copy: identical copies
-are not rewritten and a file we did not write is never deleted. `src/rpc.rs` covers launch
-options (no implicit `--approve`, extension args), program resolution, missing-binary
-detection and base64.
+`src/model/tests.rs` covers message parsing, streaming deltas, tool execution folding,
+compaction events, extension-UI cancel payloads, command metadata and the held-prompt
+queue. `src/session_index.rs` covers header parsing, name/title fallbacks, truncated
+files, ISO timestamps with offsets, duplicate collapsing, store scanning and the age
+formatter. `src/pi_files.rs` covers pi's path resolution (agent dir, session dir env
+override), nearest-entry trust lookup (true/false/null/invalid/missing), settings row
+ordering without secrets, and graceful degradation of unreadable files. `src/model/prefs.rs`
+covers the app's own settings round-trip. `src/rpc.rs` covers launch options (no implicit
+`--approve`, no extension args), program resolution, missing-binary detection and base64.

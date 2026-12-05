@@ -189,88 +189,151 @@ impl PiApp {
             )
     }
 
-    /// The session rows the bridge extension reported: the store order (newest
-    /// first, as the extension sorted it), narrowed by the filter box. Clicking
-    /// a row is a `switch_session` by path, which is the only session command
-    /// pi's protocol offers.
+    /// Sessions from the read-only index, grouped by the cwd recorded in each
+    /// session header. Clicking a row switches pi to that file; the caption
+    /// shows the cwd the file claims, never the launch directory.
     fn session_list(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.bridge_available() {
-            return div()
-                .id("session-info")
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(
-                    "Session listing comes from a pi extension the client loads with -e; this pi did not report it.",
-                )
-                .child(div().pt_1().child(if self.status.session_file.is_empty() {
-                    "No session file yet".to_string()
-                } else {
-                    truncate(&self.status.session_file, 44)
-                }));
-        }
-        let sessions = self.visible_sessions(cx);
+        let groups = self.session_groups(cx);
         let current = self.status.session_file.clone();
         let mut rows: Vec<Div> = Vec::new();
-        for session in &sessions {
-            let path = session.path.clone();
-            let is_current = !current.is_empty() && current == path;
-            let label = session.label();
-            let meta = format!(
-                "{} · {} msg · {}",
-                model::ago(session.modified, model::now_ms()),
-                session.messages,
-                truncate(&session.cwd, 26)
-            );
+        for (project, sessions) in &groups {
+            let mut body: Vec<Div> = Vec::new();
+            for session in sessions {
+                let session = session.clone();
+                let is_current =
+                    !current.is_empty() && current == session.path.display().to_string();
+                let label = session.label();
+                let meta = format!(
+                    "{} · {} msg · {}",
+                    crate::session_index::ago(session.modified, crate::session_index::now_ms()),
+                    session.messages,
+                    session.id.chars().take(8).collect::<String>()
+                );
+                let path = session.path.display().to_string();
+                let full_cwd = session
+                    .cwd
+                    .clone()
+                    .unwrap_or_else(|| "cwd unknown".to_string());
+                body.push(
+                    v_flex()
+                        .gap_0()
+                        .child(
+                            Button::new(format!("session-{path}"))
+                                .ghost()
+                                .xsmall()
+                                .w_full()
+                                .tooltip(full_cwd.clone())
+                                .label(if is_current {
+                                    format!("• {label}")
+                                } else {
+                                    label
+                                })
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.open_session(session.clone(), cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .px_2()
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(meta),
+                        ),
+                );
+            }
             rows.push(
                 v_flex()
                     .gap_0()
                     .child(
-                        Button::new(format!("session-{path}"))
-                            .ghost()
-                            .xsmall()
-                            .w_full()
-                            .tooltip(session.stamp())
-                            .label(if is_current {
-                                format!("• {label}")
-                            } else {
-                                label
-                            })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.switch_session_to(&path, cx)
-                            })),
-                    )
-                    .child(
                         div()
                             .px_2()
+                            .pt_1()
                             .truncate()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(meta),
-                    ),
+                            .child(format!("{project} ({})", sessions.len())),
+                    )
+                    .child(v_flex().gap_0().children(body)),
             );
         }
         if rows.is_empty() {
+            let reason = if self.index_files == 0 {
+                match &self.pi_config {
+                    Some(config) => format!("No session files in {}.", config.sessions.display()),
+                    None => "Reading pi's session store…".to_string(),
+                }
+            } else {
+                "No sessions match the filter.".to_string()
+            };
             rows.push(
                 div()
                     .px_2()
                     .py_1()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(if self.sessions_error.is_empty() {
-                        "No sessions in this store yet.".to_string()
-                    } else {
-                        format!("pi refused the session list: {}", self.sessions_error)
-                    }),
+                    .child(reason),
+            );
+        }
+        if !self.index_diagnostics.is_empty() {
+            rows.push(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .child(format!(
+                        "{} file(s) skipped: {}",
+                        self.index_diagnostics.len(),
+                        truncate(&self.index_diagnostics[0], 40)
+                    )),
             );
         }
         div()
             .id("session-list")
             .flex_shrink_0()
-            .max_h(px(240.))
+            .max_h(px(260.))
             .overflow_y_scroll()
             .child(v_flex().gap_0p5().children(rows))
+    }
+
+    /// The one line that answers "which directory is pi in?" — the launch cwd,
+    /// plus the open session's own cwd when pi could confirm it.
+    fn workdir_line(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let session_cwd = self.session_workdir();
+        let confirmed = session_cwd != "unknown";
+        h_flex()
+            .px_2()
+            .pb_1()
+            .gap_1()
+            .items_center()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("cwd {}", truncate(&self.cwd, 30))),
+            )
+            .when(confirmed && session_cwd != self.cwd, |this| {
+                this.child(
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.warning)
+                        .child(format!("session {}", truncate(&session_cwd, 26))),
+                )
+            })
+            .child(
+                Button::new("pick-workdir")
+                    .ghost()
+                    .xsmall()
+                    .label("cd")
+                    .tooltip("Run pi in another directory…")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.action(UiAction::PickWorkdir, window, cx)
+                    })),
+            )
     }
 
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> Div {
@@ -372,6 +435,7 @@ impl PiApp {
                     ),
             )
             .child(div().px_1().child(Input::new(&self.session_filter)))
+            .child(self.workdir_line(&theme, cx))
             .child(self.session_list(&theme, cx))
             .child(
                 h_flex()

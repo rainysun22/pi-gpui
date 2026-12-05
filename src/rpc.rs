@@ -46,10 +46,6 @@ pub struct LaunchOptions {
     /// `--session <path|id>`: open that session instead of starting empty.
     pub session: Option<String>,
     pub extra_args: Vec<String>,
-    /// `-e <path>` for the pi-gpui bridge extension. Filled in by `spawn_with`
-    /// (see `crate::bridge::launch_args`) so tests and `describe` only show
-    /// what the caller asked for.
-    pub extension_args: Vec<String>,
 }
 
 impl LaunchOptions {
@@ -67,7 +63,6 @@ impl LaunchOptions {
             continue_latest: config.continue_latest,
             session: config.session.clone(),
             extra_args: Vec::new(),
-            extension_args: Vec::new(),
         }
     }
 
@@ -76,7 +71,6 @@ impl LaunchOptions {
     pub fn args(&self) -> Vec<String> {
         let mut args = vec!["--mode".to_string(), "rpc".to_string()];
         args.extend(self.extra_args.iter().cloned());
-        args.extend(self.extension_args.iter().cloned());
         if self.continue_latest {
             args.push("--continue".to_string());
         }
@@ -177,9 +171,6 @@ impl PiClient {
         mut options: LaunchOptions,
     ) -> std::io::Result<(Self, UnboundedReceiver<ClientEvent>)> {
         options.program = resolve_program(&options.program);
-        // The bridge only supplies read-only facts pi has no RPC for; if the
-        // file cannot be written the client still works, just without them.
-        options.extension_args = crate::bridge::launch_args();
         if let Some(missing) = missing_program_hint(&options.program) {
             return Err(std::io::Error::new(std::io::ErrorKind::NotFound, missing));
         }

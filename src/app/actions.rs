@@ -37,9 +37,7 @@ impl PiApp {
             UiAction::Stop => self.stop_run(cx),
             UiAction::Reconnect => self.reconnect(window, cx),
             UiAction::Stats => self.open_stats_dialog(window, cx),
-            UiAction::About => self.open_about_dialog(window, cx),
-            UiAction::InstallBridge => self.install_bridge(cx),
-            UiAction::RemoveBridge => self.remove_bridge(cx),
+            UiAction::About | UiAction::Settings => self.open_settings_dialog(window, cx),
             UiAction::ClearQueue => {
                 self.request_clear_queue(cx);
             }
@@ -71,12 +69,9 @@ impl PiApp {
                     "Loading session entries…"
                 });
             }
+            UiAction::PickWorkdir => self.open_workdir_dialog(window, cx),
             UiAction::PickModel => self.open_model_dialog(window, cx),
             UiAction::PickThinking => self.open_thinking_dialog(window, cx),
-            UiAction::Settings => {
-                self.inspector_tab = InspectorTab::Session;
-                self.show_inspector = true;
-            }
             UiAction::Compact => self.open_compact_dialog(window, cx),
             UiAction::Bash => self.open_bash_dialog(window, cx),
             UiAction::AttachImage => self.open_attach_dialog(window, cx),
@@ -395,143 +390,180 @@ impl PiApp {
             .update(cx, |state, cx| state.set_value(next, window, cx));
     }
 
-    // ------------------------------------------------------------ bridge data
+    // ------------------------------------------------------- pi's files
 
-    /// True when the running pi process loaded the bridge extension. Everything
-    /// below is gated on this, so a pi without the extension degrades to "not
-    /// reported by the protocol" instead of showing invented values.
-    pub(super) fn bridge_available(&self) -> bool {
-        self.commands
-            .iter()
-            .any(|command| command.name == "pi-gpui:sessions")
-    }
-
-    fn has_bridge_command(&self, name: &str) -> bool {
-        self.commands.iter().any(|command| command.name == name)
-    }
-
-    /// Ask the bridge for the session store and the environment facts. Both are
-    /// read-only extension commands: pi answers them without starting a turn,
-    /// and the payload arrives as a `notify` (see `transport`).
-    pub(super) fn request_bridge(&mut self, cx: &mut Context<Self>) {
-        if !self.client.is_alive() || self.status.streaming || self.status.compacting {
+    /// Scan pi's session store, settings and trust store off the UI thread.
+    /// Nothing here writes: it is the read-only side of the app.
+    pub(super) fn load_facts(&mut self, cx: &mut Context<Self>) {
+        if self.facts_loading {
             return;
         }
-        let client = rpc::client(cx);
-        if self.has_bridge_command("pi-gpui:sessions") {
-            client.request("prompt", json!({ "message": "/pi-gpui:sessions" }));
-        }
-        if self.has_bridge_command("pi-gpui:env") {
-            client.request("prompt", json!({ "message": "/pi-gpui:env" }));
-        }
-    }
-
-    /// Just the session store, e.g. after a switch named the current session.
-    pub(super) fn request_sessions(&mut self, cx: &mut Context<Self>) {
-        if !self.client.is_alive() || self.status.streaming || self.status.compacting {
-            return;
-        }
-        if self.has_bridge_command("pi-gpui:sessions") {
-            rpc::client(cx).request("prompt", json!({ "message": "/pi-gpui:sessions" }));
-        }
-    }
-
-    /// Apply one decoded bridge message.
-    pub(super) fn apply_bridge_payload(&mut self, payload: model::Payload, cx: &mut Context<Self>) {
-        // pi runs a session in the directory the session carries, which can
-        // differ from the launch directory. Follow it so the next launch and
-        // the sidebar labels describe the session on screen.
-        let cwd = payload.cwd().to_string();
-        if !cwd.is_empty() {
-            self.cwd = cwd;
-        }
-        match payload {
-            model::Payload::Sessions {
-                sessions, error, ..
-            } => {
-                self.sessions = sessions;
-                self.sessions_error = error;
-            }
-            model::Payload::Env(env) => {
-                if !env.error.is_empty() {
-                    self.sessions_error = env.error.clone();
-                }
-                self.env = Some(env);
-            }
-        }
-        self.bridge_global = crate::bridge::is_global_installed();
-        cx.notify();
-    }
-
-    /// Collect the few facts only the pi CLI reports. Runs on a worker thread:
-    /// each probe is a separate process, which must never block the UI.
-    pub(super) fn probe_cli(&mut self, cx: &mut Context<Self>) {
-        if self.cli_probing || !self.client.is_alive() {
-            return;
-        }
-        self.cli_probing = true;
+        self.facts_loading = true;
         let program = self.client.program().to_string();
-        let cwd = self.cwd.clone();
-        let mut providers: Vec<String> = self.models.iter().map(|m| m.provider.clone()).collect();
-        providers.sort();
-        providers.dedup();
-        let receiver = crate::cli::collect_async(program, cwd, providers);
+        let cwd = PathBuf::from(&self.cwd);
+        let receiver = crate::pi_files::load_async(program, cwd);
         cx.spawn(async move |this, cx| {
-            let facts = receiver.await.unwrap_or_default();
-            let _ = this.update(cx, |app, cx| app.apply_cli_facts(facts, cx));
+            let Ok(facts) = receiver.await else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| app.apply_facts(facts, cx));
         })
         .detach();
     }
 
-    pub(super) fn apply_cli_facts(&mut self, facts: model::CliFacts, cx: &mut Context<Self>) {
-        self.cli = facts;
-        self.cli_probing = false;
-        cx.notify();
-    }
-
-    /// Copy the bridge into pi's global extensions directory. Opt-in: from then
-    /// on our code also runs in the user's terminal pi sessions.
-    pub(super) fn install_bridge(&mut self, cx: &mut Context<Self>) {
-        match crate::bridge::install_global() {
-            Ok(path) => {
-                self.bridge_global = true;
-                self.say(format!(
-                    "Bridge installed at {}; it takes effect the next time pi starts",
-                    path.display()
-                ));
-            }
-            Err(error) => self.fail_banner(format!("Could not install the bridge: {error}")),
+    pub(super) fn apply_facts(&mut self, facts: crate::pi_files::Facts, cx: &mut Context<Self>) {
+        self.facts_loading = false;
+        self.index_files = facts.index.files;
+        self.sessions = facts.index.sessions.clone();
+        self.index_diagnostics = facts.index.diagnostics.clone();
+        if let Some(config) = &facts.config {
+            // Keep the session store the index was read from in sync with the
+            // configuration the settings page renders.
+            self.pi_config = Some(config.clone());
+        } else {
+            self.pi_config = None;
+        }
+        self.pi_version = facts.version;
+        if let Some(error) = facts.error {
+            self.warn_banner(format!("Could not read pi's files: {error}"));
+        }
+        // If pi already has a session open, its header tells us the cwd. Only a
+        // file that the index actually found counts as confirmation.
+        if self.session_cwd.is_none() && !self.status.session_file.is_empty() {
+            self.session_cwd = self
+                .sessions
+                .iter()
+                .find(|session| session.path.display().to_string() == self.status.session_file)
+                .and_then(|session| session.cwd.clone());
         }
         cx.notify();
     }
 
-    pub(super) fn remove_bridge(&mut self, cx: &mut Context<Self>) {
-        match crate::bridge::remove_global() {
-            Ok(true) => {
-                self.bridge_global = false;
-                self.say("Removed the bridge from pi's extensions directory");
-            }
-            Ok(false) => {
-                self.bridge_global = false;
-                self.warn_banner("No bridge file was installed in pi's extensions directory");
-            }
-            Err(error) => self.fail_banner(format!("Could not remove the bridge: {error}")),
+    /// Refresh just the session index (after a session command changed the
+    /// store on disk) without touching the RPC connection.
+    pub(super) fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
+        if self.facts_loading {
+            return;
         }
-        cx.notify();
+        let root = self
+            .pi_config
+            .as_ref()
+            .map(|config| config.sessions.clone())
+            .unwrap_or_else(|| crate::pi_files::agent_dir().join("sessions"));
+        self.facts_loading = true;
+        let receiver = crate::session_index::scan_async(root);
+        cx.spawn(async move |this, cx| {
+            let Ok(index) = receiver.await else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.facts_loading = false;
+                app.index_files = index.files;
+                app.sessions = index.sessions.clone();
+                app.index_diagnostics = index.diagnostics.clone();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    /// Session rows the sidebar shows: the store order (newest first, as the
-    /// bridge sorted it) narrowed by the filter box.
-    pub(super) fn visible_sessions(&self, cx: &Context<Self>) -> Vec<model::SessionEntry> {
+    /// Sessions matching the filter box, newest first.
+    pub(super) fn visible_sessions(
+        &self,
+        cx: &Context<Self>,
+    ) -> Vec<crate::session_index::IndexedSession> {
         let needle = self.session_filter.read(cx).value().trim().to_lowercase();
         self.sessions
             .iter()
             .filter(|session| {
                 needle.is_empty()
                     || session.label().to_lowercase().contains(&needle)
-                    || session.cwd.to_lowercase().contains(&needle)
+                    || session.project().to_lowercase().contains(&needle)
+                    || session
+                        .cwd
+                        .as_deref()
+                        .map(|cwd| cwd.to_lowercase().contains(&needle))
+                        .unwrap_or(false)
             })
             .cloned()
             .collect()
+    }
+
+    /// Sessions the sidebar shows, grouped by project and ordered by their
+    /// newest session.
+    pub(super) fn session_groups(
+        &self,
+        cx: &Context<Self>,
+    ) -> Vec<(String, Vec<crate::session_index::IndexedSession>)> {
+        let mut groups: Vec<(String, Vec<crate::session_index::IndexedSession>)> = Vec::new();
+        for session in self.visible_sessions(cx) {
+            let project = session.project();
+            match groups.iter_mut().find(|(label, _)| *label == project) {
+                Some((_, rows)) => rows.push(session),
+                None => groups.push((project, vec![session])),
+            }
+        }
+        groups
+    }
+
+    /// The cwd shown for the session on screen: what pi reported, or unknown.
+    pub(super) fn session_workdir(&self) -> String {
+        match &self.session_cwd {
+            Some(cwd) if !cwd.is_empty() => cwd.clone(),
+            _ => "unknown".to_string(),
+        }
+    }
+
+    /// Switch to a session from the index: pi opens it, and the cwd comes from
+    /// the file's own header (never assumed to be the launch directory).
+    pub(super) fn open_session(
+        &mut self,
+        session: crate::session_index::IndexedSession,
+        cx: &mut Context<Self>,
+    ) {
+        self.session_cwd = session.cwd.clone();
+        self.switch_session_to(&session.path.display().to_string(), cx);
+    }
+
+    /// Start pi in another directory. pi sees it as `current_dir`, so the
+    /// session store, the project config and the trust lookup all follow.
+    pub(super) fn restart_in(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let path = path.trim().to_string();
+        if path.is_empty() {
+            return;
+        }
+        let cwd = PathBuf::from(&path);
+        if !cwd.is_dir() {
+            self.warn_banner(format!("Not a directory: {path}"));
+            return;
+        }
+        let options = self.client.launch().clone().with_cwd(path.clone());
+        match PiClient::spawn_with(options) {
+            Ok((client, events)) => {
+                self.client = client.clone();
+                cx.set_global(ClientGlobal(client));
+                self.cwd = path;
+                self.session_cwd = None;
+                self.disconnected = false;
+                self.banner = None;
+                self.sessions.clear();
+                self.session_requests.clear();
+                self.queue_snapshots.clear();
+                self.session_switch.finish();
+                self.stop.finish();
+                self.steering_request.reset();
+                self.follow_up_request.reset();
+                self.rename_request.reset();
+                self.attach_events(events, window, cx);
+                self.load_facts(cx);
+                self.refresh(cx);
+                self.say(format!("pi now runs in {}", self.cwd));
+            }
+            Err(error) => self.fail_banner(format!(
+                "Could not start pi in {path} ({}): {error}",
+                self.client.program()
+            )),
+        }
+        cx.notify();
     }
 }

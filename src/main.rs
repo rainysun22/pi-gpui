@@ -1,8 +1,8 @@
 mod app;
-mod bridge;
-mod cli;
 mod model;
+mod pi_files;
 mod rpc;
+mod session_index;
 
 use gpui_kit::*;
 

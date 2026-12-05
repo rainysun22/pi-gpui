@@ -129,61 +129,45 @@ impl PiApp {
             .collect()
     }
 
-    /// Facts the RPC reports about this connection. Pi's install version,
-    /// packages and MCP servers are deliberately absent: `get_state`,
-    /// `get_session_stats` and `get_commands` do not expose them, and reading
-    /// pi's files to fill the gap would create a second source of truth.
-    pub(super) fn open_about_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Settings, in two separate areas: pi's own configuration, read straight
+    /// from pi's files and never merged into a "runtime value", and GPUI's own
+    /// preferences, which we store ourselves.
+    pub(super) fn open_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let skills = self.skills();
-        let models = self.models.len();
-        let commands = self.commands.len();
         let status = self.status.clone();
         let stats = self.stats.clone();
         let disconnected = self.disconnected;
-        let env = self.env.clone();
-        let cli = self.cli.clone();
-        let session_count = self.sessions.len();
-        let bridge_global = self.bridge_global;
-        let bridge_available = self.bridge_available();
         let cwd = self.cwd.clone();
+        let session_cwd = self.session_workdir();
+        let program = self.client.program().to_string();
+        let version = self.pi_version.clone();
+        let config = self.pi_config.clone();
+        let prefs = self.prefs.clone();
+        let sessions = self.sessions.len();
+        let skipped = self.index_diagnostics.len();
+        let files = self.index_files;
         let me = self.me.clone();
         window.open_dialog(cx, move |dialog, _, cx| {
             let theme = cx.theme().clone();
-            let model = status
-                .model
-                .as_ref()
-                .map(|model| format!("{} / {}", model.provider, model.display()))
-                .unwrap_or_else(|| "none selected".to_string());
-            let context = if stats.context_window == 0 {
-                "no context usage reported".to_string()
-            } else {
-                format!(
-                    "{:.0}% of {} used",
-                    stats.percent(),
-                    format_tokens(stats.context_window)
-                )
-            };
             let mut rows = v_flex().gap_1();
+            rows = rows.child(section(&theme, "THIS CLIENT"));
             rows = rows
-                .child(field_row(&theme, "Model", model))
+                .child(field_row(&theme, "Launch cwd", cwd.clone()))
                 .child(field_row(
                     &theme,
-                    "Thinking",
-                    if status.thinking_level.is_empty() {
-                        "default".to_string()
+                    "Session cwd",
+                    if session_cwd == "unknown" {
+                        "unknown (pi did not report one)".to_string()
                     } else {
-                        status.thinking_level.clone()
+                        session_cwd.clone()
                     },
                 ))
+                .child(field_row(&theme, "pi program", program.clone()))
                 .child(field_row(
                     &theme,
-                    "Steering",
-                    format!(
-                        "{} · follow-up {}",
-                        status.steering_mode, status.follow_up_mode
-                    ),
+                    "Pi version",
+                    version.clone().unwrap_or_else(|| "not reported".to_string()),
                 ))
-                .child(field_row(&theme, "Context", context))
                 .child(field_row(
                     &theme,
                     "Session",
@@ -204,291 +188,420 @@ impl PiApp {
                 ))
                 .child(field_row(
                     &theme,
-                    "Messages",
-                    status.message_count.to_string(),
-                ))
-                .child(field_row(
-                    &theme,
-                    "Connected",
+                    "Connections",
                     if disconnected {
-                        "no — pi exited".to_string()
+                        "pi exited".to_string()
                     } else {
-                        "yes".to_string()
-                    },
-                ))
-                .child(field_row(&theme, "Models", models.to_string()))
-                .child(field_row(&theme, "Commands", commands.to_string()))
-                .child(field_row(&theme, "Working dir", cwd.clone()))
-                .child(field_row(
-                    &theme,
-                    "Pi version",
-                    cli.version
-                        .clone()
-                        .unwrap_or_else(|| "not reported".to_string()),
-                ))
-                .child(field_row(
-                    &theme,
-                    "Project trusted",
-                    match env.as_ref().and_then(|env| env.trusted) {
-                        Some(true) => "yes".to_string(),
-                        Some(false) => "no".to_string(),
-                        None => "not reported".to_string(),
-                    },
-                ))
-                .child(field_row(
-                    &theme,
-                    "Packages",
-                    match env.as_ref() {
-                        Some(env) if env.packages.is_empty() => "none".to_string(),
-                        Some(env) => env.packages.join(", "),
-                        None => "not reported".to_string(),
-                    },
-                ))
-                .child(field_row(&theme, "Sessions", session_count.to_string()))
-                .child(field_row(
-                    &theme,
-                    "Bridge",
-                    if !bridge_available {
-                        "not loaded by pi".to_string()
-                    } else if bridge_global {
-                        "installed in pi's extensions dir".to_string()
-                    } else {
-                        "private copy, passed with -e".to_string()
+                        "connected".to_string()
                     },
                 ));
-            // MCP: the CLI knows connection state; the extension only knows the
-            // servers other extensions registered. Show whichever pi reported.
-            let mcp: Vec<(String, String)> = if !cli.mcp.is_empty() {
-                cli.mcp
-                    .iter()
-                    .map(|server| (format!("{} · {}", server.name, server.scope), server.detail()))
-                    .collect()
-            } else {
-                env.as_ref()
-                    .map(|env| {
-                        env.mcp
-                            .iter()
-                            .map(|server| {
-                                (
-                                    format!("{} · {}", server.name, server.scope),
-                                    format!("registered · {}", server.transport),
-                                )
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            };
-            rows = rows.child(
-                div()
-                    .pt_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("MCP SERVERS ({})", mcp.len())),
-            );
-            if mcp.is_empty() {
-                let note = if cli.error.is_empty() {
-                    "None reported by pi.".to_string()
-                } else {
-                    format!("Could not ask the pi CLI: {}", cli.error)
-                };
-                rows = rows.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(note),
-                );
-            }
-            for (name, detail) in &mcp {
-                rows = rows.child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().text_sm().child(name.clone()))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(detail.clone()),
-                        ),
-                );
+            if stats.context_window > 0 {
+                rows = rows.child(field_row(
+                    &theme,
+                    "Context",
+                    format!(
+                        "{:.0}% of {}",
+                        stats.percent(),
+                        format_tokens(stats.context_window)
+                    ),
+                ));
             }
 
-            rows = rows.child(
-                div()
-                    .pt_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("CREDENTIALS ({})", cli.auth.len())),
-            );
-            for status in &cli.auth {
-                rows = rows.child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().text_sm().child(status.provider.clone()))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(if status.ready {
-                                    theme.muted_foreground
-                                } else {
-                                    theme.warning
-                                })
-                                .child(if status.ready {
-                                    format!("ready · {}", status.detail)
-                                } else {
-                                    status.detail.clone()
-                                }),
-                        ),
-                );
-            }
+            match &config {
+                None => {
+                    rows = rows.child(note(
+                        &theme,
+                        "pi's files have not been read yet (first scan still running).",
+                    ));
+                }
+                Some(config) => {
+                    rows = rows.child(field_row(
+                        &theme,
+                        "Agent dir",
+                        config.agent.display().to_string(),
+                    ));
+                    rows = rows.child(field_row(
+                        &theme,
+                        "Session store",
+                        format!("{} · {files} file(s), {sessions} indexed", config.sessions.display()),
+                    ));
+                    if skipped > 0 {
+                        rows = rows.child(note(
+                            &theme,
+                            &format!("{skipped} file(s) were skipped; see the sidebar footer."),
+                        ));
+                    }
 
-            if let Some(env) = env.as_ref()
-                && !env.settings.is_empty()
-            {
-                rows = rows.child(
-                    div()
-                        .pt_1()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("SETTINGS ({})", env.settings.len())),
-                );
-                for (key, value) in &env.settings {
-                    rows = rows.child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().w(px(140.)).text_xs().child(key.clone()))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(value.clone()),
-                            ),
-                    );
+                    // ------------------------------------------------- trust
+                    rows = rows.child(section(&theme, "PROJECT TRUST (READ-ONLY)"));
+                    if let Some(trust) = &config.trust {
+                        rows = rows.child(field_row(
+                            &theme,
+                            "Decision",
+                            format!("{} — {}", trust.label(), trust.detail()),
+                        ));
+                    }
+                    rows = rows.child(field_row(
+                        &theme,
+                        "Store",
+                        config
+                            .agent
+                            .join("trust.json")
+                            .display()
+                            .to_string(),
+                    ));
+                    if let Some(approval) = config.approval {
+                        rows = rows.child(field_row(
+                            &theme,
+                            "This launch",
+                            if approval {
+                                "--approve (one run only — not saved)".to_string()
+                            } else {
+                                "--no-approve (one run only)".to_string()
+                            },
+                        ));
+                    }
+                    match config.trust.as_ref().and_then(|trust| trust.trusted()) {
+                        Some(false) => rows = rows.child(note_warning(
+                            &theme,
+                            "The project is not trusted, so pi ignores .pi/settings.json, .pi/mcp.json and project extensions/skills for this run.",
+                        )),
+                        None => rows = rows.child(note_warning(
+                            &theme,
+                            "No recorded decision. pi decides at startup; approve it with the pi TUI (/trust) rather than here.",
+                        )),
+                        Some(true) => {}
+                    }
+                    let present: Vec<String> = config
+                        .resources
+                        .iter()
+                        .filter(|resource| resource.exists)
+                        .map(|resource| resource.label.to_string())
+                        .collect();
+                    rows = rows.child(field_row(
+                        &theme,
+                        "Trust-gated",
+                        if present.is_empty() {
+                            "none present".to_string()
+                        } else {
+                            present.join(", ")
+                        },
+                    ));
+
+                    // ------------------------------------------------- settings
+                    let global = config.global.as_ref();
+                    let project = config.project.as_ref();
+                    rows = rows.child(section(&theme, "PI SETTINGS · GLOBAL (READ-ONLY)"));
+                    rows = Self::append_file_rows(&theme, rows, global, 12);
+                    rows = rows.child(section(&theme, "PI SETTINGS · PROJECT (READ-ONLY)"));
+                    rows = Self::append_file_rows(&theme, rows, project, 8);
+                    if config.trust.as_ref().and_then(|trust| trust.trusted()) != Some(true) {
+                        rows = rows.child(note(
+                            &theme,
+                            "Project values are shown as written; pi only applies them while the project is trusted.",
+                        ));
+                    }
+
+                    rows = rows.child(section(&theme, "MODELS.JSON (READ-ONLY)"));
+                    let providers = config
+                        .models
+                        .as_ref()
+                        .map(|file| file.providers())
+                        .unwrap_or_default();
+                    if providers.is_empty() {
+                        rows = rows.child(note(&theme, "No custom providers in models.json."));
+                    }
+                    for provider in providers.iter().take(6) {
+                        let detail = format!(
+                            "{} · {} model(s)",
+                            provider
+                                .base_url
+                                .clone()
+                                .or_else(|| provider.api.clone())
+                                .unwrap_or_else(|| "no endpoint".to_string()),
+                            provider.models.len()
+                        );
+                        rows = rows.child(
+                            h_flex()
+                                .gap_2()
+                                .child(div().text_sm().child(provider.name.clone()))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(detail),
+                                ),
+                        );
+                    }
                 }
             }
 
-            rows = rows.child(
-                div()
-                    .pt_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("SKILLS ({})", skills.len())),
+            // ----------------------------------------------------- gpui
+            rows = rows.child(section(&theme, "GPUI SETTINGS (STORED BY THIS APP)"));
+            rows = rows.child(field_row(
+                &theme,
+                "Theme",
+                if prefs.dark() {
+                    "dark".to_string()
+                } else {
+                    "light".to_string()
+                },
+            ));
+            rows = rows.child(field_row(
+                &theme,
+                "Text size",
+                format!(
+                    "{:.0}px · mono {:.0}px",
+                    prefs.font_size, prefs.mono_font_size
+                ),
+            ));
+            rows = rows.child(field_row(
+                &theme,
+                "Panels",
+                format!(
+                    "sidebar {} · inspector {}",
+                    if prefs.show_sidebar { "on" } else { "off" },
+                    if prefs.show_inspector { "on" } else { "off" }
+                ),
+            ));
+            rows = rows.child(field_row(
+                &theme,
+                "Config file",
+                model::path()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| "no config directory".to_string()),
+            ));
+            let mut prefs_buttons = h_flex().pt_1().gap_2();
+            prefs_buttons = prefs_buttons.child(
+                Button::new("prefs-theme")
+                    .small()
+                    .outline()
+                    .icon(if prefs.dark() {
+                        IconName::Sun
+                    } else {
+                        IconName::Moon
+                    })
+                    .label(if prefs.dark() { "Light theme" } else { "Dark theme" })
+                    .on_click({
+                        let me = me.clone();
+                        move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let _ = me.update(cx, |app, cx| {
+                                app.prefs.theme = if app.prefs.dark() {
+                                    "light".to_string()
+                                } else {
+                                    "dark".to_string()
+                                };
+                                app.save_prefs(cx);
+                                app.open_settings_dialog(window, cx);
+                            });
+                        }
+                    }),
             );
-            if skills.is_empty() {
-                rows = rows.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("No skills reported by the agent."),
+            for (label, delta) in [("Smaller", -1.0_f32), ("Larger", 1.0_f32)] {
+                let id = format!("prefs-size-{label}");
+                prefs_buttons = prefs_buttons.child(
+                    Button::new(id)
+                        .small()
+                        .outline()
+                        .label(label)
+                        .on_click({
+                            let me = me.clone();
+                            move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = me.update(cx, |app, cx| {
+                                    app.prefs.font_size =
+                                        (app.prefs.font_size + delta).clamp(11.0, 22.0);
+                                    app.prefs.mono_font_size =
+                                        (app.prefs.mono_font_size + delta).clamp(10.0, 20.0);
+                                    app.save_prefs(cx);
+                                    app.open_settings_dialog(window, cx);
+                                });
+                            }
+                        }),
                 );
             }
-            for skill in &skills {
-                // Everything here came from `get_commands`; the body is not
-                // part of the protocol, so the row only offers what pi sent.
+            for (label, key) in [("Toggle sidebar", "sidebar"), ("Toggle inspector", "inspector")] {
+                let id = format!("prefs-panel-{key}");
+                prefs_buttons = prefs_buttons.child(
+                    Button::new(id)
+                        .small()
+                        .outline()
+                        .label(label)
+                        .on_click({
+                            let me = me.clone();
+                            move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = me.update(cx, |app, cx| {
+                                    if key == "sidebar" {
+                                        app.prefs.show_sidebar = !app.prefs.show_sidebar;
+                                        app.show_sidebar = app.prefs.show_sidebar;
+                                    } else {
+                                        app.prefs.show_inspector = !app.prefs.show_inspector;
+                                        app.show_inspector = app.prefs.show_inspector;
+                                    }
+                                    app.save_prefs(cx);
+                                    app.open_settings_dialog(window, cx);
+                                });
+                            }
+                        }),
+                );
+            }
+            rows = rows.child(prefs_buttons);
+
+            rows = rows.child(field_row(&theme, "Skills", skills.len().to_string()));
+            for skill in skills.iter().take(10) {
                 rows = rows.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().text_sm().child(skill.name.clone()))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{} · {}", skill.scope, skill.path)),
+                        ),
+                );
+            }
+            rows = rows.child(note(
+                &theme,
+                "pi's files are only read. Nothing here writes into pi's configuration, and the client never merges global and project values into a claimed runtime value.",
+            ));
+
+            dialog
+                .title("Settings")
+                .w(px(620.))
+                .child(rows)
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(
+                            Button::new("settings-reload")
+                                .small()
+                                .outline()
+                                .icon(IconName::RefreshCw)
+                                .label("Reload files")
+                                .on_click({
+                                    let me = me.clone();
+                                    move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        let _ = me.update(cx, |app, cx| {
+                                            app.load_facts(cx);
+                                            app.open_settings_dialog(window, cx);
+                                        });
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new("settings-reconnect")
+                                .small()
+                                .outline()
+                                .icon(IconName::RefreshCw)
+                                .label("Reconnect")
+                                .on_click({
+                                    let me = me.clone();
+                                    move |_, window, cx| {
+                                        let _ = me.update(cx, |app, cx| app.reconnect(window, cx));
+                                    }
+                                }),
+                        )
+                        .child(DialogClose::new().child(Button::new("settings-close").label("Close"))),
+                )
+        });
+    }
+
+    /// Ask for a directory to run pi in. pi itself chooses the session's cwd,
+    /// so this restarts the child with `current_dir` set — nothing is faked.
+    pub(super) fn open_workdir_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.path_input.clone();
+        let cwd = self.cwd.clone();
+        field.update(cx, |state, cx| state.set_value("", window, cx));
+        let me = self.me.clone();
+        let submit = field.clone();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let _ = window;
+            let theme = cx.theme().clone();
+            let input = Input::new(&field).cleanable(true);
+            dialog
+                .title("Working directory")
+                .w(px(560.))
+                .child(
                     v_flex()
-                        .gap_0()
-                        .child(div().text_sm().child(if skill.scope.is_empty() {
-                            skill.name.clone()
-                        } else {
-                            format!("{} · {}", skill.name, skill.scope)
-                        }))
+                        .gap_2()
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(skill.path.clone()),
-                        ),
-                );
-            }
-            rows = rows.child(
-                div()
-                    .pt_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        "Version, packages, trust, settings and the session store come from the read-only pi-gpui bridge extension; MCP state and credentials come from the pi CLI. Neither is guessed locally.",
-                    ),
-            );
-            let dark = theme.mode.is_dark();
-            rows = rows.child(
-                h_flex()
-                    .pt_2()
-                    .gap_2()
-                    .child(
-                        Button::new("about-theme")
-                            .small()
-                            .outline()
-                            .icon(if dark { IconName::Sun } else { IconName::Moon })
-                            .label(if dark { "Light theme" } else { "Dark theme" })
-                            .on_click(|_, _, cx| {
-                                let next = if cx.theme().mode.is_dark() {
-                                    ThemeMode::Light
-                                } else {
-                                    ThemeMode::Dark
-                                };
-                                Theme::change(next, None, cx);
-                            }),
-                    )
-                    .when(bridge_global, |this| {
-                        this.child(
-                            Button::new("about-bridge-remove")
-                                .small()
-                                .outline()
-                                .label("Remove bridge from pi")
-                                .on_click({
-                                    let me = me.clone();
-                                    move |_, window, cx| {
-                                        window.close_dialog(cx);
-                                        let _ = me.update(cx, |app, cx| {
-                                            app.action(UiAction::RemoveBridge, window, cx)
-                                        });
-                                    }
-                                }),
+                                .child(format!("pi currently runs in {cwd}. The new directory restarts pi there; its session store and project config follow.")),
                         )
-                    })
-                    .when(!bridge_global, |this| {
-                        this.child(
-                            Button::new("about-bridge-install")
-                                .small()
-                                .outline()
-                                .label("Install bridge into pi")
-                                .on_click({
-                                    let me = me.clone();
-                                    move |_, window, cx| {
-                                        window.close_dialog(cx);
-                                        let _ = me.update(cx, |app, cx| {
-                                            app.action(UiAction::InstallBridge, window, cx)
-                                        });
-                                    }
-                                }),
-                        )
-                    })
-                    .child(
-                        Button::new("about-reconnect")
+                        .child(input),
+                )
+                .footer(
+                    DialogFooter::new().gap_2().child(
+                        Button::new("workdir-apply")
                             .small()
-                            .outline()
-                            .icon(IconName::RefreshCw)
-                            .label("Reconnect")
+                            .primary()
+                            .label("Use this directory")
                             .on_click({
                                 let me = me.clone();
+                                let submit = submit.clone();
                                 move |_, window, cx| {
-                                    let _ = me.update(cx, |app, cx| app.reconnect(window, cx));
+                                    let path = submit.read(cx).value().trim().to_string();
+                                    if path.is_empty() {
+                                        return;
+                                    }
+                                    window.close_dialog(cx);
+                                    let _ = me.update(cx, |app, cx| {
+                                        app.restart_in(&path, window, cx)
+                                    });
                                 }
                             }),
                     ),
-            );
-            dialog.title("pi runtime").w(px(520.)).child(rows).footer(
-                DialogFooter::new()
-                    .gap_2()
-                    .child(DialogClose::new().child(Button::new("about-close").label("Close"))),
-            )
+                )
         });
+    }
+
+    fn append_file_rows(
+        theme: &Theme,
+        mut rows: Div,
+        file: Option<&crate::pi_files::SettingsFile>,
+        limit: usize,
+    ) -> Div {
+        let Some(file) = file else {
+            return rows.child(note(theme, "not read"));
+        };
+        rows = rows.child(field_row(theme, "Path", file.path.display().to_string()));
+        let rows_out = file.rows();
+        if rows_out.is_empty() {
+            return rows.child(note(theme, &format!("No entries ({})", file.status())));
+        }
+        for (key, value) in rows_out.iter().take(limit) {
+            rows = rows.child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(190.))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(key.clone()),
+                    )
+                    .child(div().min_w_0().truncate().text_sm().child(value.clone())),
+            );
+        }
+        if rows_out.len() > limit {
+            rows = rows.child(note(
+                theme,
+                &format!("{} more key(s) not shown", rows_out.len() - limit),
+            ));
+        }
+        rows
     }
 
     pub(super) fn open_model_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
