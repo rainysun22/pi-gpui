@@ -338,56 +338,6 @@ impl PiApp {
 
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
-        let mut rows: Vec<Div> = Vec::new();
-        for command in &self.commands {
-            let name = command.name.clone();
-            let description = command.description.clone();
-            let source = command.source.clone();
-            let mut row = v_flex().gap_0().child(
-                Button::new(format!("command-{name}"))
-                    .ghost()
-                    .xsmall()
-                    .w_full()
-                    .label(format!("/{name}"))
-                    .on_click(cx.listener({
-                        let name = name.clone();
-                        move |this, _: &ClickEvent, window, cx| {
-                            this.insert_prompt(&format!("/{name} "), window, cx);
-                        }
-                    })),
-            );
-            if !description.is_empty() || !source.is_empty() {
-                let mut caption = h_flex().px_2().gap_1().text_xs();
-                if !source.is_empty() {
-                    caption = caption.child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child(source.to_string()),
-                    );
-                }
-                if !description.is_empty() {
-                    caption = caption.child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(description),
-                    );
-                }
-                row = row.child(caption);
-            }
-            rows.push(row);
-        }
-        if rows.is_empty() {
-            rows.push(
-                div()
-                    .px_2()
-                    .py_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("No slash commands reported by the agent."),
-            );
-        }
 
         v_flex()
             .w(px(232.))
@@ -437,30 +387,24 @@ impl PiApp {
             .child(div().px_1().child(Input::new(&self.session_filter)))
             .child(self.workdir_line(&theme, cx))
             .child(self.session_list(&theme, cx))
-            .child(
-                h_flex()
-                    .px_2()
-                    .py_1()
-                    .justify_between()
-                    .items_center()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("COMMANDS")
-                    .child(format!("{}", self.commands.len())),
-            )
-            .child(
-                div()
-                    .id("command-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(v_flex().gap_0p5().children(rows)),
-            )
+            .child(div().flex_1())
             .child(
                 div()
                     .border_t_1()
                     .border_color(theme.sidebar_border)
                     .pt_1()
+                    .child(
+                        Button::new("open-commands")
+                            .ghost()
+                            .xsmall()
+                            .w_full()
+                            .icon(IconName::SlidersHorizontal)
+                            .label(format!("Commands · {}", self.commands.len()))
+                            .tooltip("Slash commands (type / in the prompt, or press Ctrl+K)")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.action(UiAction::PickCommand, window, cx)
+                            })),
+                    )
                     .child(
                         Button::new("sidebar-bash")
                             .ghost()
@@ -505,6 +449,103 @@ impl PiApp {
             .h_full()
             .bg(theme.background)
             .child(scroller)
+    }
+
+    /// pi's editor shows a short list under the prompt: commands while a slash
+    /// name is typed, project files after `@`, and the ways into those two menus
+    /// when the prompt is still empty. Nothing here submits on its own; every
+    /// entry either runs one RPC command or writes text into the prompt.
+    fn suggestions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let text = self.composer.read(cx).value().to_string();
+        let trimmed = text.trim().to_string();
+
+        if trimmed.is_empty() {
+            return vec![
+                Button::new("suggest-commands")
+                    .xsmall()
+                    .outline()
+                    .icon(IconName::SlidersHorizontal)
+                    .label("Commands")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.action(UiAction::PickCommand, window, cx)
+                    }))
+                    .into_any_element(),
+                Button::new("suggest-mention")
+                    .xsmall()
+                    .outline()
+                    .label("@ file")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.action(UiAction::PickMention, window, cx)
+                    }))
+                    .into_any_element(),
+                Button::new("suggest-compact")
+                    .xsmall()
+                    .outline()
+                    .label("Compact")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.action(UiAction::Compact, window, cx)
+                    }))
+                    .into_any_element(),
+                Button::new("suggest-settings")
+                    .xsmall()
+                    .outline()
+                    .label("Settings")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.action(UiAction::Settings, window, cx)
+                    }))
+                    .into_any_element(),
+            ];
+        }
+
+        let slash = trimmed
+            .strip_prefix('/')
+            .filter(|rest| !rest.is_empty() && !rest.chars().any(char::is_whitespace));
+        if let Some(rest) = slash {
+            {
+                let needle = rest.to_lowercase();
+                return self
+                    .commands
+                    .iter()
+                    .filter(|command| command.name.to_lowercase().contains(&needle))
+                    .take(6)
+                    .map(|command| {
+                        let name = command.name.clone();
+                        Button::new(format!("suggest-cmd-{name}"))
+                            .xsmall()
+                            .ghost()
+                            .label(format!("/{name}"))
+                            .tooltip(command.description.clone())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.run_command(&name, window, cx)
+                            }))
+                            .into_any_element()
+                    })
+                    .collect();
+            }
+        }
+
+        if let Some(start) = trimmed.rfind('@') {
+            let query = trimmed[start + 1..].to_string();
+            if !query.chars().any(char::is_whitespace) {
+                return self
+                    .mention_matches(&query, 6)
+                    .into_iter()
+                    .map(|path| {
+                        let path = path.clone();
+                        Button::new(format!("suggest-file-{path}"))
+                            .xsmall()
+                            .ghost()
+                            .label(format!("@{path}"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.insert_mention(&path, window, cx)
+                            }))
+                            .into_any_element()
+                    })
+                    .collect();
+            }
+        }
+
+        Vec::new()
     }
 
     pub(super) fn composer_view(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -555,6 +596,14 @@ impl PiApp {
             .bg(theme.popover)
             .p_2()
             .gap_1()
+            .child({
+                let suggestions = self.suggestions(cx);
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .px_1()
+                    .when(!suggestions.is_empty(), |this| this.children(suggestions))
+            })
             .child(Textarea::new(&self.composer).h(px(68.)).appearance(false))
             .child(
                 h_flex()
@@ -589,6 +638,16 @@ impl PiApp {
                             .tooltip("Run bash")
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.action(UiAction::Bash, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("mention-file")
+                            .ghost()
+                            .xsmall()
+                            .label("@")
+                            .tooltip("Mention a project file")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.action(UiAction::PickMention, window, cx)
                             })),
                     )
                     .child(
@@ -708,7 +767,7 @@ impl PiApp {
                         let hint = if streaming {
                             "Enter steers · Ctrl+Enter queues"
                         } else {
-                            "Enter to send · Ctrl+Enter to queue · ! for bash"
+                            "Enter to send · Ctrl+Enter to queue · / commands · ! bash"
                         };
                         if self.activity.is_empty() {
                             hint.to_string()

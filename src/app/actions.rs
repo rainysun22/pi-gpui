@@ -117,6 +117,8 @@ impl PiApp {
             UiAction::TabSession => self.inspector_tab = InspectorTab::Session,
             UiAction::TabTree => self.inspector_tab = InspectorTab::Tree,
             UiAction::TabBash => self.inspector_tab = InspectorTab::Bash,
+            UiAction::PickCommand => self.open_command_palette(window, cx),
+            UiAction::PickMention => self.open_mention_palette(window, cx),
         }
         cx.notify();
     }
@@ -390,6 +392,62 @@ impl PiApp {
             .update(cx, |state, cx| state.set_value(next, window, cx));
     }
 
+    /// Scan the project for mentionable files. Read-only, on a worker thread,
+    /// and idempotent while a scan is already running.
+    pub(super) fn load_mention_files(&mut self, cx: &mut Context<Self>) {
+        if self.mention_loading {
+            return;
+        }
+        self.mention_loading = true;
+        let root = PathBuf::from(&self.cwd);
+        let receiver = crate::file_index::list_async(root);
+        cx.spawn(async move |this, cx| {
+            let Ok(files) = receiver.await else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.mention_loading = false;
+                app.mention_files = files;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The relative paths a mention query matches, best first.
+    pub(super) fn mention_matches(&self, query: &str, limit: usize) -> Vec<String> {
+        crate::file_index::matching(&self.mention_files, query, limit)
+    }
+
+    /// Insert `@path` at the end of the prompt: pi expands it when the prompt is
+    /// sent, so the text stays the source of truth.
+    pub(super) fn insert_mention(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.composer.read(cx).value().to_string();
+        let gap = if current.is_empty() || current.ends_with(' ') {
+            ""
+        } else {
+            " "
+        };
+        let next = format!("{current}{gap}@{path} ");
+        self.composer
+            .update(cx, |state, cx| state.set_value(next, window, cx));
+    }
+
+    /// Run one of pi's slash commands the way its own editor does: the name
+    /// goes into the prompt and is submitted straight away, so pi executes the
+    /// extension command or expands the prompt template/skill.
+    pub(super) fn run_command(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |state, cx| {
+            state.set_value(format!("/{name}"), window, cx)
+        });
+        self.submit(Submit::Send, window, cx);
+    }
+
     // ------------------------------------------------------- pi's files
 
     /// Scan pi's session store, settings and trust store off the UI thread.
@@ -556,6 +614,8 @@ impl PiApp {
                 self.rename_request.reset();
                 self.attach_events(events, window, cx);
                 self.load_facts(cx);
+                self.mention_files.clear();
+                self.load_mention_files(cx);
                 self.refresh(cx);
                 self.say(format!("pi now runs in {}", self.cwd));
             }

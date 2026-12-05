@@ -4,6 +4,7 @@
 use super::platform::load_image;
 use super::util::*;
 use super::*;
+use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::input::Position;
 
 impl PiApp {
@@ -512,6 +513,192 @@ impl PiApp {
                         .child(DialogClose::new().child(Button::new("settings-close").label("Close"))),
                 )
         });
+    }
+
+    /// pi's slash commands, in the palette its own editor opens on `/`: one
+    /// searchable column of `/name` with the description beside it, Enter runs
+    /// the highlighted one, Escape closes.
+    pub(super) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = self.me.clone();
+        let commands = self.commands.clone();
+        let names: Vec<String> = commands
+            .iter()
+            .map(|command| command.name.clone())
+            .collect();
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        let render_state = state.clone();
+
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let theme = cx.theme().clone();
+            let items: Vec<CommandItem> = commands
+                .iter()
+                .map(|command| {
+                    let name = command.name.clone();
+                    let description = command.description.clone();
+                    let source = command.source.clone();
+                    CommandItem::new()
+                        .label(format!("/{name}"))
+                        .keywords([description.clone(), source.clone()])
+                        .child(move |_, cx| {
+                            let theme = cx.theme().clone();
+                            h_flex()
+                                .w_full()
+                                .gap_3()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .w(px(210.))
+                                        .flex_shrink_0()
+                                        .truncate()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .text_sm()
+                                        .child(format!("/{name}")),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(description.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(source.clone()),
+                                )
+                        })
+                })
+                .collect();
+
+            let count = items.len();
+            let me = me.clone();
+            let names = names.clone();
+            let palette = Command::new(&render_state)
+                .placeholder("Search pi's commands…")
+                .bordered(false)
+                .items(items)
+                .on_confirm(move |index, window, cx| {
+                    let Some(name) = names.get(index.row).cloned() else {
+                        return;
+                    };
+                    window.close_dialog(cx);
+                    let _ = me.update(cx, |app, cx| app.run_command(&name, window, cx));
+                });
+
+            dialog
+                .title("Commands")
+                .w(px(640.))
+                .child(palette)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(if count == 0 {
+                            "pi has not reported any commands yet.".to_string()
+                        } else {
+                            format!("{count} command(s) · ↑↓ to move · Enter to run · Esc to close")
+                        }),
+                )
+                .footer(
+                    DialogFooter::new().gap_2().child(
+                        DialogClose::new().child(Button::new("commands-close").label("Close")),
+                    ),
+                )
+        });
+        state.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// Ask for a file to mention. pi expands `@path` itself, so the menu only
+    /// offers paths that exist under the project and writes the token back into
+    /// the prompt.
+    pub(super) fn open_mention_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = self.me.clone();
+        let files: Vec<String> = self.mention_matches("", 500);
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        let render_state = state.clone();
+
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let theme = cx.theme().clone();
+            let items: Vec<CommandItem> = files
+                .iter()
+                .map(|path| {
+                    let full = path.clone();
+                    let (dir, name) = match full.rsplit_once('/') {
+                        Some((dir, name)) => (dir.to_string(), name.to_string()),
+                        None => (String::new(), full.clone()),
+                    };
+                    CommandItem::new()
+                        .label(full.clone())
+                        .keywords([name.clone()])
+                        .child(move |_, cx| {
+                            let theme = cx.theme().clone();
+                            h_flex()
+                                .w_full()
+                                .gap_3()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .child(name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .max_w(px(260.))
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(dir.clone()),
+                                )
+                        })
+                })
+                .collect();
+
+            let count = items.len();
+            let me = me.clone();
+            let files = files.clone();
+            let palette = Command::new(&render_state)
+                .placeholder("Mention a file…")
+                .bordered(false)
+                .items(items)
+                .on_confirm(move |index, window, cx| {
+                    let Some(path) = files.get(index.row).cloned() else {
+                        return;
+                    };
+                    window.close_dialog(cx);
+                    let _ = me.update(cx, |app, cx| app.insert_mention(&path, window, cx));
+                });
+
+            dialog
+                .title("Mention a file")
+                .w(px(640.))
+                .child(palette)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(if count == 0 {
+                            "No project files indexed yet (or the project is empty).".to_string()
+                        } else {
+                            format!(
+                                "{count} file(s) · ↑↓ to move · Enter to mention · Esc to close"
+                            )
+                        }),
+                )
+                .footer(
+                    DialogFooter::new().gap_2().child(
+                        DialogClose::new().child(Button::new("mention-close").label("Close")),
+                    ),
+                )
+        });
+        state.update(cx, |state, cx| state.focus(window, cx));
     }
 
     /// Ask for a directory to run pi in. pi itself chooses the session's cwd,

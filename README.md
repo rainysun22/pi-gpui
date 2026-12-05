@@ -13,7 +13,8 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 - Streaming transcript with thinking blocks, tool cards (arguments, live output,
   duration, error state) and markdown rendering.
 - Composer with `Enter` to send, `Ctrl+Enter` to queue (`followUp`), `!command` for a
-  direct bash run, inline image attachments (path dialog or clipboard).
+  direct bash run, `@` for a project-file mention menu, inline image attachments
+  (path dialog or clipboard).
 - Steering / follow-up mode toggles, queued-message chips, abort (also clears the queue).
 - Per-turn usage: input/output/cache tokens, cost, context percent, and a token
   breakdown dialog.
@@ -50,8 +51,12 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 
 **Agent integration**
 
-- Slash commands reported by pi (extensions, prompt templates, skills) in the sidebar;
-  clicking one inserts it into the composer.
+- Slash commands reported by pi (extensions, prompt templates, skills) in a command
+  menu: type `/` in an empty prompt (or press `Ctrl+K`) to search the list, `↑`/`↓` to
+  move and `Enter` to run; the same list also appears above the composer as you type.
+- `@` in the prompt opens the file menu, which offers the project's files (hidden and
+  build directories skipped) and writes `@path` back into the prompt; the matching
+  files are suggested above the composer while you type.
 - Full extension-UI protocol: `select`, `confirm`, `input`, `editor` render as dialogs
   and reply with the chosen value; dismissing one (Escape, the close button, the
   backdrop or Cancel) sends the protocol's `cancelled` response so extensions never
@@ -106,7 +111,8 @@ with a second implementation of pi's config merging, trust policy or session man
 | `Esc` | stop the run and clear the queue |
 | `Ctrl+N` | new session |
 | `Ctrl+R` | refresh state |
-| `Ctrl+B` | toggle command sidebar |
+| `Ctrl+B` | toggle sidebar |
+| `Ctrl+K` | search pi's slash commands |
 | `Ctrl+J` | toggle inspector |
 | `Ctrl+T` | toggle theme |
 | `Ctrl+Shift+M` | cycle model |

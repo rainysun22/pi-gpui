@@ -1,4 +1,5 @@
 mod app;
+mod file_index;
 mod model;
 mod pi_files;
 mod rpc;

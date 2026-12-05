@@ -52,7 +52,8 @@ actions!(
         ToggleInspectorShortcut,
         ToggleThemeShortcut,
         CycleModelShortcut,
-        PasteImageShortcut
+        PasteImageShortcut,
+        CommandPaletteShortcut
     ]
 );
 
@@ -104,6 +105,10 @@ enum UiAction {
     About,
     /// Pick the directory pi runs in (restarts the child in it).
     PickWorkdir,
+    /// Open the slash-command menu pi's own editor shows.
+    PickCommand,
+    /// Open the `@` file menu pi's editor offers while writing a prompt.
+    PickMention,
     CycleModel,
     CycleThinking,
     CopyLastReply,
@@ -130,6 +135,9 @@ pub struct PiApp {
     pi_config: Option<crate::pi_files::PiConfig>,
     /// `pi --version`, when the CLI answered.
     pi_version: Option<String>,
+    /// Project files a prompt can mention with `@`, relative to `cwd`.
+    mention_files: Vec<String>,
+    mention_loading: bool,
     /// GPUI's own preferences, stored separately from pi's settings.
     prefs: model::Prefs,
     /// True while a background scan of pi's files runs.
@@ -294,6 +302,7 @@ impl PiApp {
             KeyBinding::new("ctrl-t", ToggleThemeShortcut, None),
             KeyBinding::new("ctrl-shift-m", CycleModelShortcut, None),
             KeyBinding::new("ctrl-shift-v", PasteImageShortcut, None),
+            KeyBinding::new("ctrl-k", CommandPaletteShortcut, None),
         ]);
 
         let composer = cx.new(|cx| {
@@ -329,6 +338,8 @@ impl PiApp {
             session_cwd: None,
             pi_config: None,
             pi_version: None,
+            mention_files: Vec::new(),
+            mention_loading: false,
             prefs: model::Prefs::load(),
             facts_loading: false,
             session_filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions")),
@@ -389,8 +400,8 @@ impl PiApp {
         cx.subscribe_in(
             &app.composer,
             window,
-            |this, _editor, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { secondary, .. } = event {
+            |this, _editor, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { secondary, .. } => {
                     let submit = if *secondary {
                         Submit::FollowUp
                     } else {
@@ -398,6 +409,29 @@ impl PiApp {
                     };
                     this.submit(submit, window, cx);
                 }
+                // A slash where the prompt was empty is pi's command menu: the
+                // menu owns the text from here on, so the editor gives it up.
+                InputEvent::Change => {
+                    let value = this.composer.read(cx).value().to_string();
+                    if value == "/" {
+                        this.composer
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                        this.action(UiAction::PickCommand, window, cx);
+                    } else if let Some(head) = value.strip_suffix('@') {
+                        // `@` after a word starts a mention; the picker writes the
+                        // token back, so the `@` itself does not stay in the prompt.
+                        if head.is_empty() || head.ends_with(char::is_whitespace) {
+                            let head = head.to_string();
+                            this.composer
+                                .update(cx, |state, cx| state.set_value(head, window, cx));
+                            this.action(UiAction::PickMention, window, cx);
+                        }
+                    } else {
+                        // The suggestion row under the prompt follows every keystroke.
+                        cx.notify();
+                    }
+                }
+                _ => {}
             },
         )
         .detach();
@@ -443,6 +477,7 @@ impl PiApp {
         app.show_inspector = app.prefs.show_inspector;
         app.apply_appearance(cx);
         app.load_facts(cx);
+        app.load_mention_files(cx);
 
         let composer = app.composer.clone();
         composer.update(cx, |state, cx| state.focus(window, cx));
@@ -513,6 +548,9 @@ impl Render for PiApp {
                 this.action(UiAction::CycleModel, window, cx)
             }))
             .on_action(cx.listener(|this, _: &PasteImageShortcut, _, cx| this.paste_image(cx)))
+            .on_action(cx.listener(|this, _: &CommandPaletteShortcut, window, cx| {
+                this.action(UiAction::PickCommand, window, cx)
+            }))
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
