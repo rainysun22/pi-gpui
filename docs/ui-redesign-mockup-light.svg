@@ -1,0 +1,211 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="940" viewBox="0 0 1240 940" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+  <title>pi-gpui · Zed 风格主窗口与配色（浅色）</title>
+  <desc>左侧会话列表、中间对话流、右侧检查器、底部输入区与状态栏；下方为色板。</desc>
+  <defs>
+    <style>
+      .bg      { fill: #FAFAF8; }
+      .panel   { fill: #F2F2EF; }
+      .raised  { fill: #FFFFFF; }
+      .hair    { stroke: #E2E2DD; stroke-width: 1; }
+      .hair-b  { stroke: #E2E2DD; stroke-width: 1; fill: none; }
+      .fg      { fill: #1F2328; }
+      .fg2     { fill: #5A6069; }
+      .muted   { fill: #666D74; }
+      .accent  { fill: #2D63E0; }
+      .accent-s{ fill: #E6ECFB; }
+      .ok      { fill: #2F7D4F; }
+      .warn    { fill: #8A5E00; }
+      .tele    { fill: #0F766E; }
+      .mono    { font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace; }
+      .label   { font-size: 10px; letter-spacing: 1.4px; }
+      .small   { font-size: 11px; }
+      .body    { font-size: 13px; }
+      .h1      { font-size: 14px; }
+    </style>
+  </defs>
+
+  <!-- window -->
+  <rect x="20" y="20" width="1200" height="768" rx="10" class="bg"/>
+  <rect x="20.5" y="20.5" width="1199" height="767" rx="10" fill="none" stroke="#E2E2DD"/>
+
+  <!-- title bar 40px -->
+  <path d="M20 30a10 10 0 0 1 10-10h1180a10 10 0 0 1 10 10v30H20z" class="panel"/>
+  <line x1="20" y1="60" x2="1220" y2="60" class="hair"/>
+  <rect x="36" y="36" width="16" height="16" rx="3" fill="none" stroke="#666D74"/>
+  <rect x="39" y="39" width="4" height="10" fill="#666D74"/>
+  <text x="62" y="45" class="fg h1">Reverse the word pi three times</text>
+  <text x="286" y="45" class="muted small">· 5 sessions</text>
+
+  <text x="918" y="45" class="accent small mono">claude-sonnet-4-5</text>
+  <circle cx="908" cy="41" r="3" class="accent"/>
+  <text x="1012" y="45" class="fg2 small mono">high</text>
+  <text x="1052" y="45" class="tele small mono">42% ctx</text>
+  <rect x="1128" y="33" width="22" height="20" rx="4" class="raised"/>
+  <text x="1139" y="47" class="fg2 small" text-anchor="middle">＋</text>
+  <rect x="1156" y="33" width="22" height="20" rx="4" class="raised"/>
+  <text x="1167" y="47" class="fg2 small" text-anchor="middle">⋯</text>
+  <rect x="1184" y="33" width="22" height="20" rx="4" class="raised"/>
+  <text x="1195" y="47" class="fg2 small" text-anchor="middle">⚙</text>
+
+  <!-- sidebar 240px -->
+  <rect x="20" y="60" width="240" height="700" class="panel"/>
+  <line x1="260" y1="60" x2="260" y2="760" class="hair"/>
+
+  <text x="36" y="86" class="muted label">SESSIONS</text>
+  <text x="238" y="86" class="muted small" text-anchor="end">5</text>
+  <rect x="32" y="94" width="216" height="26" rx="5" class="raised"/>
+  <rect x="32.5" y="94.5" width="215" height="25" rx="5" class="hair-b"/>
+  <text x="44" y="111" class="muted small">Filter sessions</text>
+
+  <!-- session rows -->
+  <rect x="28" y="130" width="224" height="34" rx="5" class="accent-s"/>
+  <rect x="28" y="130" width="2" height="34" rx="1" class="accent"/>
+  <text x="40" y="146" class="fg small">Reverse the word pi three times</text>
+  <text x="40" y="159" class="muted mono" font-size="9.5">now · 64 msg · pi-gpui</text>
+
+  <text x="40" y="182" class="fg2 small">Bridge the session store</text>
+  <text x="40" y="195" class="muted mono" font-size="9.5">2m · 312 msg · pi-gpui</text>
+
+  <text x="40" y="218" class="fg2 small">Audit the RPC capability gaps</text>
+  <text x="40" y="231" class="muted mono" font-size="9.5">1h · 983 msg · pi-gpui</text>
+
+  <text x="40" y="254" class="fg2 small">Hold prompts during compaction</text>
+  <text x="40" y="267" class="muted mono" font-size="9.5">yesterday · 128 msg · pi-gpui</text>
+
+  <line x1="32" y1="286" x2="248" y2="286" class="hair" opacity="0.6"/>
+  <text x="36" y="306" class="muted label">COMMANDS</text>
+  <text x="36" y="328" class="fg2 small">/model</text>
+  <text x="36" y="348" class="fg2 small">/compact</text>
+  <text x="36" y="368" class="fg2 small">pi-gpui:sessions</text>
+  <text x="36" y="388" class="fg2 small">pi-gpui:env</text>
+
+  <!-- bottom of sidebar -->
+  <line x1="32" y1="700" x2="248" y2="700" class="hair" opacity="0.6"/>
+  <text x="36" y="722" class="fg2 small">Run bash</text>
+  <text x="36" y="744" class="fg2 small">Switch session…</text>
+
+  <!-- transcript -->
+  <text x="286" y="90" class="muted label">YOU</text>
+  <text x="340" y="90" class="fg body">Reverse the word pi three times</text>
+
+  <text x="286" y="126" class="muted label">PI</text>
+  <text x="340" y="126" class="fg body">`pi` reversed is `ip`. Reversing it again gives `pi`, and a third</text>
+  <text x="340" y="146" class="fg body">reversal returns `ip` — so the answer is</text>
+  <text x="340" y="172" class="tele mono" font-size="13">ip</text>
+
+  <!-- tool card -->
+  <rect x="340" y="196" width="548" height="118" rx="6" class="panel"/>
+  <rect x="340.5" y="196.5" width="547" height="117" rx="6" class="hair-b"/>
+  <rect x="340" y="196" width="2" height="118" rx="1" class="accent"/>
+  <text x="356" y="218" class="fg2 mono" font-size="11">bash</text>
+  <text x="396" y="218" class="muted mono" font-size="11">cargo test --quiet</text>
+  <rect x="812" y="204" width="60" height="18" rx="9" fill="#DCEFE2"/>
+  <text x="842" y="217" class="ok mono" font-size="10" text-anchor="middle">exit 0</text>
+  <line x1="356" y1="230" x2="872" y2="230" class="hair" opacity="0.6"/>
+  <text x="356" y="248" class="muted mono" font-size="10.5">running 64 tests …</text>
+  <text x="356" y="264" class="muted mono" font-size="10.5">test result: ok. 64 passed; 0 failed; finished in 0.02s</text>
+  <text x="356" y="292" class="muted mono" font-size="10.5">$ 2 lines · 1.4 KB · 0.8s</text>
+  <text x="856" y="292" class="accent small" text-anchor="end">copy</text>
+
+  <text x="286" y="344" class="muted label">PI</text>
+  <text x="340" y="344" class="fg body">Three reversals: pi → ip → pi → </text>
+  <text x="540" y="344" class="fg body">ip</text>
+  <rect x="548" y="333" width="2" height="14" class="accent"/>
+
+  <!-- composer -->
+  <rect x="272" y="588" width="636" height="152" rx="8" class="panel"/>
+  <rect x="272.5" y="588.5" width="635" height="151" rx="8" class="hair-b"/>
+  <rect x="284" y="600" width="118" height="20" rx="10" class="accent-s"/>
+  <text x="343" y="614" class="accent mono" font-size="10" text-anchor="middle">queued · follow-up</text>
+  <rect x="410" y="600" width="96" height="20" rx="10" class="raised"/>
+  <text x="458" y="614" class="muted mono" font-size="10" text-anchor="middle">held · 2</text>
+  <text x="288" y="650" class="fg2 body">Explain why the third reversal matters</text>
+  <line x1="284" y1="700" x2="896" y2="700" class="hair" opacity="0.6"/>
+  <text x="284" y="722" class="muted small">Enter send · Ctrl+Enter queue · !command bash</text>
+  <text x="880" y="622" class="muted small" text-anchor="end">cwd E:\dsh_workspace\pi-gpui</text>
+  <rect x="812" y="704" width="76" height="26" rx="5" fill="#D8E2FA"/>
+  <text x="850" y="721" class="accent small" text-anchor="middle">Send ⏎</text>
+
+  <!-- inspector 300px -->
+  <rect x="920" y="60" width="300" height="700" class="panel"/>
+  <line x1="920" y1="60" x2="920" y2="760" class="hair"/>
+  <text x="936" y="88" class="fg small">Session</text>
+  <rect x="934" y="94" width="64" height="2" rx="1" class="accent"/>
+  <text x="1014" y="88" class="muted small">Tree</text>
+  <text x="1060" y="88" class="muted small">Bash</text>
+  <line x1="920" y1="96" x2="1220" y2="96" class="hair" opacity="0.6"/>
+
+  <text x="936" y="122" class="muted small">Model</text>
+  <text x="1204" y="122" class="fg2 mono" font-size="11" text-anchor="end">sonnet-4-5</text>
+  <text x="936" y="144" class="muted small">Thinking</text>
+  <text x="1204" y="144" class="fg2 mono" font-size="11" text-anchor="end">high</text>
+  <text x="936" y="166" class="muted small">Steering</text>
+  <text x="1204" y="166" class="fg2 mono" font-size="11" text-anchor="end">all</text>
+
+  <text x="936" y="196" class="muted label">CONTEXT</text>
+  <rect x="936" y="204" width="264" height="6" rx="3" class="raised"/>
+  <rect x="936" y="204" width="111" height="6" rx="3" class="accent"/>
+  <text x="1200" y="228" class="tele mono" font-size="11" text-anchor="end">42.1% · 86.4k / 205k</text>
+
+  <text x="936" y="258" class="muted label">TOKENS</text>
+  <text x="936" y="278" class="fg2 small">in</text><text x="1200" y="278" class="fg mono" font-size="11" text-anchor="end">12,480</text>
+  <text x="936" y="296" class="fg2 small">out</text><text x="1200" y="296" class="fg mono" font-size="11" text-anchor="end">3,104</text>
+  <text x="936" y="314" class="fg2 small">cache read</text><text x="1200" y="314" class="fg mono" font-size="11" text-anchor="end">9,872</text>
+  <text x="936" y="332" class="fg2 small">cost</text><text x="1200" y="332" class="tele mono" font-size="11" text-anchor="end">$0.0214</text>
+
+  <line x1="936" y1="348" x2="1200" y2="348" class="hair" opacity="0.6"/>
+  <text x="936" y="370" class="muted label">TOGGLES</text>
+  <rect x="936" y="380" width="26" height="15" rx="7.5" class="accent"/>
+  <circle cx="955" cy="387.5" r="5.5" fill="#FAFAF8"/>
+  <text x="974" y="392" class="fg2 small">auto compaction</text>
+  <rect x="936" y="404" width="26" height="15" rx="7.5" class="raised"/>
+  <circle cx="943" cy="411.5" r="5.5" fill="#666D74"/>
+  <text x="974" y="416" class="fg2 small">auto retry</text>
+
+  <line x1="936" y1="432" x2="1200" y2="432" class="hair" opacity="0.6"/>
+  <text x="936" y="454" class="muted label">QUEUE</text>
+  <rect x="936" y="462" width="150" height="20" rx="10" class="raised"/>
+  <text x="950" y="476" class="fg2 mono" font-size="10">steer · 1</text>
+  <rect x="936" y="488" width="150" height="20" rx="10" class="raised"/>
+  <text x="950" y="502" class="fg2 mono" font-size="10">follow-up · 1</text>
+
+  <line x1="936" y1="524" x2="1200" y2="524" class="hair" opacity="0.6"/>
+  <rect x="936" y="536" width="120" height="26" rx="5" class="raised"/>
+  <text x="996" y="553" class="fg2 small" text-anchor="middle">Compact…</text>
+  <rect x="1064" y="536" width="136" height="26" rx="5" class="raised"/>
+  <text x="1132" y="553" class="fg2 small" text-anchor="middle">Abort retry</text>
+
+  <text x="936" y="596" class="muted label">BRIDGE</text>
+  <text x="936" y="616" class="fg2 small">private copy · -e</text>
+  <text x="1200" y="616" class="accent small" text-anchor="end">install</text>
+  <text x="936" y="636" class="muted mono" font-size="10">v0.1.0 · pi 1.7.0</text>
+
+  <!-- status bar 28px -->
+  <line x1="20" y1="760" x2="1220" y2="760" class="hair"/>
+  <path d="M20 760h1200v18a10 10 0 0 1-10 10H30a10 10 0 0 1-10-10z" class="panel"/>
+  <circle cx="38" cy="776" r="3.5" class="ok"/>
+  <text x="48" y="780" class="fg2 small">connected</text>
+  <text x="112" y="780" class="muted small">· pi 1.7.0</text>
+  <text x="620" y="780" class="muted small" text-anchor="middle">steer · follow-up · bridge loaded</text>
+  <text x="1204" y="780" class="muted mono" font-size="10.5" text-anchor="end">12.4k in · 3.1k out · $0.0214 · 64 msg</text>
+
+  <!-- palette strip -->
+  <text x="20" y="832" class="muted label">PALETTE · LIGHT</text>
+  <g font-size="9" class="mono">
+    <rect x="20"  y="844" width="74" height="34" rx="4" fill="#FAFAF8"/><text x="24" y="890" class="fg2">bg</text>
+    <rect x="100" y="844" width="74" height="34" rx="4" fill="#F2F2EF"/><text x="104" y="890" class="fg2">panel</text>
+    <rect x="180" y="844" width="74" height="34" rx="4" fill="#FFFFFF"/><text x="184" y="890" class="fg2">raised</text>
+    <rect x="260" y="844" width="74" height="34" rx="4" fill="#E2E2DD"/><text x="264" y="890" class="fg2">hairline</text>
+    <rect x="340" y="844" width="74" height="34" rx="4" fill="#1F2328"/><text x="344" y="890" class="fg2">fg</text>
+    <rect x="420" y="844" width="74" height="34" rx="4" fill="#5A6069"/><text x="424" y="890" class="fg2">fg2</text>
+    <rect x="500" y="844" width="74" height="34" rx="4" fill="#666D74"/><text x="504" y="890" class="fg2">muted</text>
+    <rect x="580" y="844" width="74" height="34" rx="4" fill="#2D63E0"/><text x="584" y="890" class="fg2">accent</text>
+    <rect x="660" y="844" width="74" height="34" rx="4" fill="#2F7D4F"/><text x="664" y="890" class="fg2">success</text>
+    <rect x="740" y="844" width="74" height="34" rx="4" fill="#8A5E00"/><text x="744" y="890" class="fg2">warning</text>
+    <rect x="820" y="844" width="74" height="34" rx="4" fill="#C0392B"/><text x="824" y="890" class="fg2">danger</text>
+    <rect x="900" y="844" width="74" height="34" rx="4" fill="#2C6E91"/><text x="904" y="890" class="fg2">info</text>
+    <rect x="980" y="844" width="74" height="34" rx="4" fill="#0F766E"/><text x="984" y="890" class="fg2">telemetry</text>
+    <rect x="1060" y="844" width="74" height="34" rx="4" fill="#E6ECFB"/><text x="1064" y="890" class="fg2">accent-sub</text>
+    <rect x="1140" y="844" width="60" height="34" rx="4" fill="#F4F4F0"/><text x="1144" y="890" class="fg2">code</text>
+  </g>
+</svg>
