@@ -18,8 +18,8 @@
 | 消息渲染 · 思考块流式展开 | ✅ | `message_update` 的 `thinking_*` 增量（`src/app/transport.rs:276`）+ `src/app/cards.rs` | — | 已达标 |
 | 工具 · 调用卡片、部分结果、耗时、错误 | ✅ | `tool_execution_start/update/end`（`src/app/transport.rs:281`）+ `src/app/cards.rs` | — | 已达标 |
 | 工具 · `!command` 直接跑 bash（不进上下文） | ✅ | 官方 RPC `bash`/`abort_bash`，输出经 `bash_execution_update`（`src/app/actions.rs:249`、`src/app/dialogs.rs:553`、`src/app/transport.rs:267`） | — | 已达标 |
-| 模型 · 选择、切换、循环、计价/上下文展示 | ✅ | `get_available_models` + `set_model` + `cycle_model`（`src/app/dialogs.rs:300`、`:375`、`src/app/actions.rs:52`） | — | 已达标 |
-| 模型 · 思考等级选择、循环 | ✅ | `get_available_thinking_levels` + `set_thinking_level` + `cycle_thinking_level`（`src/app/dialogs.rs:402`、`:447`、`src/app/actions.rs:56`） | — | 已达标 |
+| 模型 · 选择、切换、循环、计价/上下文展示 | ✅ | `get_available_models` + `set_model` + `cycle_model`（composer 的模型胶囊 → `src/app/panes.rs::composer_view`；选项对话框 `src/app/dialogs.rs:746`；循环 `src/app/actions.rs:52`） | — | 已达标：入口在输入框工具行（TUI 里 `/model` 的位置），不在设置页 |
+| 模型 · 思考等级选择、循环 | ✅ | `get_available_thinking_levels` + `set_thinking_level` + `cycle_thinking_level`（composer 的 thinking 胶囊 → `src/app/panes.rs::composer_view`；选项对话框 `src/app/dialogs.rs:848`；循环 `src/app/actions.rs:56`） | — | 已达标：入口在输入框工具行 |
 | 上下文 · 手动压缩（可带指令） | ✅ | RPC `compact`（`src/app/dialogs.rs:460`、`:497`、`src/app/panes.rs:449`） | — | 已达标 |
 | 上下文 · 自动压缩开关与进度 | ✅ | `set_auto_compaction`（`src/app/panes.rs:878`）+ `compaction_start/end` 事件驱动指示器与备注（`src/app/transport.rs:359`） | — | 已达标 |
 | 上下文 · token/成本/上下文占用 | ✅ | `get_session_stats` + 消息级 `usage`（`src/app/transport.rs:56`、`src/app/dialogs.rs:13`） | — | 已达标 |
@@ -42,8 +42,8 @@
 | 扩展 · 错误可见性 | ✅ | `extension_error` 事件 + stderr 横幅（`src/app/transport.rs:167` 起分支、`src/app/transport.rs:291`） | — | 已达标 |
 | 扩展 · 自定义 header/footer/custom screen 组件 | ❌ | — | 无（组件模型绑定 TUI，`pi/docs/tui.md`） | **不接**：Extension UI 的对话框/通知已覆盖等价需求 |
 | 资源 · Skills / Commands 列表（名称·描述·来源·路径） | ✅ | `get_commands` 元数据；输入框上方的命令菜单（`src/model/prompt.rs`、`src/app/panes.rs::prompt_menu`）+ Settings 的 Skills 区 | — | 已达标（正文不读，见下行） |
-| 交互 · 斜杠命令菜单（输入即筛，Enter 执行） | ✅ | 与 TUI 同位置的内联菜单：`model::query`/`model::filter`（`src/model/prompt.rs`）+ `panes::prompt_menu` + `actions::menu_default`/`accept_menu`/`run_prompt_entry`；内置命令映射客户端动作，pi 的命令仍以 `/<name>` 走 `prompt` | 官方 TUI 用 `pi-tui` 的斜杠补全（`pi/dist/modes/interactive/interactive-mode.js:2867`） | 已达标：菜单只列作用于对话的命令；`/new` 在侧栏 `+`、`/settings` 在侧栏左下、`/model` `/thinking` `/login` `/logout` `/scoped-models` 合并进 Settings 的 MODEL 区 |
-| 交互 · 输入框建议/菜单状态 | ✅ | 同一菜单兼作建议行：空提示给用法提示、`/` 给命令、`@` 给文件（`src/app/panes.rs::prompt_menu`），不发 RPC | — | 已达标（纯本地 UI） |
+| 交互 · 斜杠命令菜单（输入即筛，Enter 执行） | ✅ | 与 TUI 同位置的内联菜单：`model::query`/`model::filter`（`src/model/prompt.rs`）+ `panes::prompt_menu` + `actions::menu_default`/`accept_menu`/`run_prompt_entry`；内置命令映射客户端动作，pi 的命令仍以 `/<name>` 走 `prompt` | 官方 TUI 用 `pi-tui` 的斜杠补全（`pi/dist/modes/interactive/interactive-mode.js:2867`） | 已达标：菜单只列作用于对话的命令；`/new` 在侧栏 `+`、`/settings` 在侧栏左下、`/model` 与 `/thinking` 是输入框工具行的两个胶囊、`/login` `/logout` `/scoped-models` 留在 pi 的 TUI |
+| 交互 · 输入框建议/菜单状态 | ✅ | 空提示时一排建议胶囊（`src/app/panes.rs::suggest_row` → `src/app/actions.rs::suggest_items/run_suggestion`），只取 pi 上报的状态：流式中 Stop、上下文 ≥60% 提 Compact、未信任才提 Trust、开关关闭才提 Auto-compaction/Auto-retry、有会话文件才提 Open a session；`/` 给命令、`@` 给文件（`src/app/panes.rs::prompt_menu`），均不发 RPC | — | 已达标（纯本地 UI + 已有 RPC 命令） |
 | 交互 · `@` 文件提及（路径提示） | ✅ | `crate::file_index`（`src/file_index.rs`）只读列目录，同一内联菜单写回 `@path` 纯文本（pi 不解析，模型自行 `read`） | 官方 TUI 同样只插入 `@path` 文本（`pi-tui/dist/autocomplete.js:312`、`:366`）；`pi/docs/rpc.md:20` 只禁止 CLI 式 `@file` 参数，`prompt` 文本不受影响 | 已达标：客户端只提示路径，不读文件内容 |
 | 资源 · 技能/命令正文查看 | ❌ | — | 无 RPC，且不提供资源正文读取入口（`pi/docs/rpc-commands.md:788` 只给 `path`） | **暂不支持**：不自读文件，等官方 `read_resource` 类接口 |
 | 设置 · pi 配置只读展示（global + project，原始值） | ✅ | `src/pi_files.rs::load` 读 `<agentDir>/settings.json` 与 `<cwd>/.pi/settings.json`：`SettingsFile::rows` 文档键优先、未知键保留、值原样 JSON；设置对话框 `PI SETTINGS · GLOBAL` / `PI SETTINGS · PROJECT` 两区并列展示（`src/app/dialogs.rs::open_settings_dialog`，入口在侧栏左下）；不合并、不写回，项目区在未信任时标注「pi 仅在信任时应用」 | 无 RPC；官方无读取入口 | 已达标：展示来源与原文，不伪装运行时生效值 |

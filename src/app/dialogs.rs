@@ -206,7 +206,7 @@ impl PiApp {
                 ))
                 .child(note(
                     &theme,
-                    "Signing in, signing out and the Ctrl+P cycle set live in pi's own store: use /login, /logout and /scoped-models in pi's TUI. This client only switches the model and the level, over the RPC.",
+                    "Model and thinking are switched from the composer row under the prompt (Ctrl+Shift+M cycles the model). Signing in, signing out and the Ctrl+P cycle set live in pi's own store: use /login, /logout and /scoped-models in pi's TUI.",
                 ));
 
             // ------------------------------------------------ behaviour
@@ -611,43 +611,6 @@ impl PiApp {
                 .footer(
                     DialogFooter::new()
                         .gap_2()
-                        .justify_between()
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    Button::new("settings-model")
-                                        .small()
-                                        .outline()
-                                        .icon(IconName::Bot)
-                                        .label("Model…")
-                                        .on_click({
-                                            let me = me.clone();
-                                            move |_, window, cx| {
-                                                window.close_dialog(cx);
-                                                let _ = me.update(cx, |app, cx| {
-                                                    app.open_model_dialog(window, cx)
-                                                });
-                                            }
-                                        }),
-                                )
-                                .child(
-                                    Button::new("settings-thinking")
-                                        .small()
-                                        .outline()
-                                        .icon(IconName::Brain)
-                                        .label("Thinking…")
-                                        .on_click({
-                                            let me = me.clone();
-                                            move |_, window, cx| {
-                                                window.close_dialog(cx);
-                                                let _ = me.update(cx, |app, cx| {
-                                                    app.open_thinking_dialog(window, cx)
-                                                });
-                                            }
-                                        }),
-                                ),
-                        )
                         .child(
                             h_flex()
                                 .gap_2()

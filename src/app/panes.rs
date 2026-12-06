@@ -7,13 +7,6 @@ use super::*;
 impl PiApp {
     pub(super) fn header(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
-        let model_name = self
-            .status
-            .model
-            .as_ref()
-            .map(|m| m.display())
-            .unwrap_or_else(|| "No model".to_string());
-        let thinking = self.status.thinking_level.clone();
         let session_name = if self.status.session_name.is_empty() {
             "Untitled session".to_string()
         } else {
@@ -49,19 +42,6 @@ impl PiApp {
                     .child(div().text_sm().child(session_name.clone())),
             )
             .child(div().flex_1())
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "{model_name} · {}",
-                        if thinking.is_empty() {
-                            "off"
-                        } else {
-                            &thinking
-                        }
-                    )),
-            )
             .child(self.context_chip(&theme))
             .child(
                 Button::new("toggle-theme")
@@ -731,12 +711,6 @@ impl PiApp {
                     self.menu_note(theme, format!("No file matches @{query}"))
                         .into_any_element(),
                 );
-            } else if text.trim().is_empty() {
-                // The TUI has no such hint, but the prompt is the only way in.
-                rows.push(
-                    self.menu_note(theme, "Type / for commands, @ for files, ! for bash".into())
-                        .into_any_element(),
-                );
             }
         } else {
             let total = items.len();
@@ -844,6 +818,20 @@ impl PiApp {
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let streaming = self.status.streaming;
+        // The model and the thinking level belong next to the prompt: that is
+        // where pi's TUI switches them from, and the composer is the only place
+        // that has the context of what is about to be sent.
+        let model_label = self
+            .status
+            .model
+            .as_ref()
+            .map(|model| truncate(&model.name, 26))
+            .unwrap_or_else(|| "no model".to_string());
+        let thinking_label = if self.status.thinking_level.is_empty() {
+            "thinking off".to_string()
+        } else {
+            format!("thinking {}", self.status.thinking_level)
+        };
         let mut chips: Vec<Div> = Vec::new();
         for text in self.steering.iter() {
             chips.push(self.queue_chip("steer", text, theme.info));
@@ -877,6 +865,8 @@ impl PiApp {
                     .child(name),
             );
         }
+
+        let prompt_empty = self.composer.read(cx).value().is_empty();
 
         let mut box_view = v_flex()
             .rounded(theme.radius_lg)
@@ -915,6 +905,28 @@ impl PiApp {
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.paste_image(cx)),
                             ),
+                    )
+                    .child(
+                        Button::new("composer-model")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Bot)
+                            .label(model_label)
+                            .tooltip("Switch model")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_model_dialog(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("composer-thinking")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Brain)
+                            .label(thinking_label)
+                            .tooltip("Thinking level")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_thinking_dialog(window, cx)
+                            })),
                     )
                     .child(div().flex_1())
                     .when(streaming, |this| {
@@ -1011,27 +1023,41 @@ impl PiApp {
                 )
             })
             .children(self.widget_rows("aboveEditor", &theme))
+            .when(prompt_empty, |this| {
+                this.child(self.suggest_row(&theme, cx))
+            })
             .child(box_view)
             .children(self.widget_rows("belowEditor", &theme))
-            .child(
-                h_flex()
-                    .justify_between()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(self.cwd.to_string())
-                    .child({
-                        let hint = if streaming {
-                            "Enter steers · Ctrl+Enter queues"
-                        } else {
-                            "Enter to send · Ctrl+Enter to queue · / commands · ! bash"
-                        };
-                        if self.activity.is_empty() {
-                            hint.to_string()
-                        } else {
-                            format!("{hint}  ·  {}", self.activity)
-                        }
-                    }),
-            )
+    }
+
+    /// Chips for an empty prompt. Each one is backed by a value pi reported, so
+    /// nothing here is a guess: no model, no chip about models.
+    fn suggest_row(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let items = self.suggest_items(cx);
+        h_flex()
+            .gap_1()
+            .flex_wrap()
+            .px_1()
+            .children(items.into_iter().enumerate().map(|(ix, item)| {
+                let (icon, color) = match item.kind {
+                    model::SuggestKind::Action => (IconName::Wrench, theme.muted_foreground),
+                    model::SuggestKind::Context => (IconName::Layers, theme.info),
+                    model::SuggestKind::Session => {
+                        (IconName::MessageSquare, theme.muted_foreground)
+                    }
+                    model::SuggestKind::Caution => (IconName::TriangleAlert, theme.warning),
+                };
+                Button::new(format!("suggest-{ix}"))
+                    .ghost()
+                    .xsmall()
+                    .icon(icon)
+                    .label(item.label.clone())
+                    .tooltip(item.tooltip.clone())
+                    .text_color(color)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.run_suggestion(ix, window, cx)
+                    }))
+            }))
     }
 
     pub(super) fn widget_rows(&self, placement: &str, theme: &Theme) -> Vec<AnyElement> {
@@ -1458,6 +1484,7 @@ impl PiApp {
                 "{} messages",
                 self.conv.messages.len() + usize::from(self.conv.streaming.is_some())
             ))
+            .child(self.cwd.to_string())
             .children(
                 self.status_entries
                     .iter()

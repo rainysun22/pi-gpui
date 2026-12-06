@@ -80,11 +80,22 @@ run, and a session opened from the sidebar or from `--session` loads its log whe
   `/inspector`, `/theme`, `/refresh`, `/clear`, `/stop`). A built-in runs
   a client action or an RPC command; pi's own commands are sent as `/<name>` so pi
   executes them. The list lives in `src/model/prompt.rs`. Chrome owns `/new`
-  (sidebar `+`), `/settings` (sidebar bottom) and `/tree` (the inspector's `Tree`
-  button); `/model`, `/thinking`, `/login`,
-  `/logout` and `/scoped-models` are one screen — *Model* — inside the settings page.
+  (sidebar `+`), `/settings` (sidebar bottom) and `/tree` (the *轨迹* tab);
+  `/model` and `/thinking` are the two chips in the composer row (see *Model
+  and thinking*), and `/login`, `/logout` and `/scoped-models` stay in pi's TUI.
   Commands the client cannot honour (`/share`, `/bug`, `/import`, `/quit`, …) are not
   offered at all.
+- **Suggestions while the prompt is empty.** One row of chips above the composer
+  offers only what pi actually reported: `Stop pi`/`Clear the queue` while it streams,
+  `Compact context (78%)` once the context passes 60%, `Pick a model` when pi reported
+  none, `Trust this project` only when a trust record says it is not trusted,
+  `Turn on auto-compaction`/`Turn on auto-retry` while those switches are off,
+  `Start a session` before pi wrote a session file, `Open a session (N)` from the
+  read-only index, plus `Session stats` and `Open the tree`. Each chip is one RPC
+  command or one existing dialog; nothing is inferred, and a missing trust record
+  never becomes a "trusted" chip.
+- The old hint line is gone: the prompt's own placeholder carries the grey hint and
+  hides the moment you type. The launch directory moved to the status bar.
 - `@` opens the file menu the same way: the project's files (hidden and build
   directories skipped) filter as you type, and `Enter` writes `@path` back into the
   prompt.
@@ -94,9 +105,11 @@ run, and a session opened from the sidebar or from `--session` loads its log whe
   hang waiting for an answer. `notify`, `setStatus`, `setWidget`, `setTitle` and
   `set_editor_text` update the banner, status bar, composer surroundings and window
   title.
-- Model picker with pricing/context metadata and a thinking-level picker, both opened
-  from the settings page's bottom-left buttons; auto-compaction, auto-retry, steering
-  and follow-up modes sit on the same page next to them.
+- **Model and thinking** are the two chips in the composer row, right after the
+  image buttons: the model chip shows the model in use and the thinking chip its
+  level; each opens its picker (`set_model` / `set_thinking_level`). `Ctrl+Shift+M`
+  still cycles the model. They live here and not in the header, because that is
+  where pi's TUI switches them from — next to what is about to be sent.
 - Compaction events (manual or automatic) drive the inspector's compaction state and
   leave a "last compaction" note with token counts or the failure reason. Text typed
   while a compaction runs is held locally as `held` chips and replayed in order once it
@@ -108,10 +121,10 @@ run, and a session opened from the sidebar or from `--session` loads its log whe
 **Settings and trust (read-only)**
 
 The sidebar's bottom-left `Settings` row opens one dialog. *Model* comes first —
-the current model and thinking level, the defaults written in `settings.json`, the
-counts pi reports, and the pickers as its two footer buttons. Signing in and out and
-the `Ctrl+P` cycle set stay in pi's own store (`/login`, `/logout`, `/scoped-models`
-in the TUI). Then two separate halves:
+the current model and thinking level, the defaults written in `settings.json` and the
+counts pi reports — with a pointer to the composer chips where they are switched.
+Signing in and out and the `Ctrl+P` cycle set stay in pi's own store (`/login`,
+`/logout`, `/scoped-models` in the TUI). Then two separate halves:
 
 - *pi*: the resolved paths and raw contents of `<agentDir>/settings.json` and the
   project `.pi/settings.json` (documented keys first, unknown keys kept, values exactly
