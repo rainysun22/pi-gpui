@@ -1,5 +1,6 @@
 //! Layout regions: header, sidebar, transcript, composer and inspector.
 
+use super::actions::MenuPick;
 use super::util::*;
 use super::*;
 
@@ -12,6 +13,7 @@ impl PiApp {
             .as_ref()
             .map(|m| m.display())
             .unwrap_or_else(|| "No model".to_string());
+        let thinking = self.status.thinking_level.clone();
         let session_name = if self.status.session_name.is_empty() {
             "Untitled session".to_string()
         } else {
@@ -33,7 +35,7 @@ impl PiApp {
                     .ghost()
                     .small()
                     .icon(IconName::PanelLeft)
-                    .tooltip("Commands")
+                    .tooltip("Sessions")
                     .selected(self.show_sidebar)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.action(UiAction::ToggleSidebar, window, cx)
@@ -44,88 +46,23 @@ impl PiApp {
                     .gap_1()
                     .items_center()
                     .child(Icon::new(IconName::Bot).small().text_color(theme.primary))
-                    .child(
-                        Button::new("session-name")
-                            .ghost()
-                            .small()
-                            .label(session_name)
-                            .tooltip("Rename session")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.action(UiAction::Rename, window, cx)
-                            })),
-                    ),
+                    .child(div().text_sm().child(session_name.clone())),
             )
             .child(div().flex_1())
             .child(
-                Button::new("cycle-model-prev")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::ChevronLeft)
-                    .tooltip("Cycle model")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::CycleModel, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("pick-model")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Cpu)
-                    .label(truncate(&model_name, 40))
-                    .tooltip("Select model")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::PickModel, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("cycle-thinking")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::ArrowLeftRight)
-                    .tooltip("Cycle thinking level")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::CycleThinking, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("pick-thinking")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Brain)
-                    .label(if self.status.thinking_level.is_empty() {
-                        "off".to_string()
-                    } else {
-                        self.status.thinking_level.clone()
-                    })
-                    .tooltip("Thinking level")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::PickThinking, window, cx)
-                    })),
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "{model_name} · {}",
+                        if thinking.is_empty() {
+                            "off"
+                        } else {
+                            &thinking
+                        }
+                    )),
             )
             .child(self.context_chip(&theme))
-            .child(
-                Button::new("new-session")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Plus)
-                    .tooltip("New session")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::NewSession, window, cx)
-                    })),
-            )
-            .child(
-                // The bundled icon font has no glyph for the git icons, so a
-                // glyph-only button rendered as an invisible target; a label
-                // keeps it discoverable.
-                Button::new("fork-session")
-                    .ghost()
-                    .xsmall()
-                    .label("fork")
-                    .tooltip("Fork from a message")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::Fork, window, cx)
-                    })),
-            )
             .child(
                 Button::new("toggle-theme")
                     .ghost()
@@ -134,16 +71,6 @@ impl PiApp {
                     .tooltip(if dark { "Light theme" } else { "Dark theme" })
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.action(UiAction::ToggleTheme, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("about")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Settings)
-                    .tooltip("About this pi session")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::About, window, cx)
                     })),
             )
             .child(
@@ -371,16 +298,6 @@ impl PiApp {
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                         this.action(UiAction::Refresh, window, cx)
                                     })),
-                            )
-                            .child(
-                                Button::new("new-session-from")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Plus)
-                                    .tooltip("New session, optionally from an earlier one…")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.action(UiAction::NewSessionFrom, window, cx)
-                                    })),
                             ),
                     ),
             )
@@ -388,46 +305,6 @@ impl PiApp {
             .child(self.workdir_line(&theme, cx))
             .child(self.session_list(&theme, cx))
             .child(div().flex_1())
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(theme.sidebar_border)
-                    .pt_1()
-                    .child(
-                        Button::new("open-commands")
-                            .ghost()
-                            .xsmall()
-                            .w_full()
-                            .icon(IconName::SlidersHorizontal)
-                            .label(format!("Commands · {}", self.commands.len()))
-                            .tooltip("Slash commands (type / in the prompt, or press Ctrl+K)")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.action(UiAction::PickCommand, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("sidebar-bash")
-                            .ghost()
-                            .xsmall()
-                            .w_full()
-                            .icon(IconName::Terminal)
-                            .label("Run bash")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.action(UiAction::Bash, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("sidebar-switch")
-                            .ghost()
-                            .xsmall()
-                            .w_full()
-                            .icon(IconName::FolderOpen)
-                            .label("Switch session")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.action(UiAction::SwitchSession, window, cx)
-                            })),
-                    ),
-            )
     }
 
     pub(super) fn transcript(&self, cx: &mut Context<Self>) -> Div {
@@ -451,104 +328,143 @@ impl PiApp {
             .child(scroller)
     }
 
-    /// pi's editor shows a short list under the prompt: commands while a slash
-    /// name is typed, project files after `@`, and the ways into those two menus
-    /// when the prompt is still empty. Nothing here submits on its own; every
-    /// entry either runs one RPC command or writes text into the prompt.
-    fn suggestions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The menu pi's own editor draws above the prompt: `/` commands while a
+    /// name is typed, `@` paths while a mention is typed, and a hint while the
+    /// prompt is empty. Rows either run one client action or write text back.
+    /// The menu that sits above the prompt, where the TUI keeps its own.
+    ///
+    /// It is derived from the text alone: a `/` name gives pi's commands plus
+    /// the client built-ins, an `@` path gives the project's files. The arrows
+    /// walk the whole list and the window follows the highlight.
+    fn prompt_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        const ROWS: usize = 8;
         let text = self.composer.read(cx).value().to_string();
-        let trimmed = text.trim().to_string();
+        let items = self.menu_items(&text);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut counter: Option<String> = None;
 
-        if trimmed.is_empty() {
-            return vec![
-                Button::new("suggest-commands")
-                    .xsmall()
-                    .outline()
-                    .icon(IconName::SlidersHorizontal)
-                    .label("Commands")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::PickCommand, window, cx)
-                    }))
-                    .into_any_element(),
-                Button::new("suggest-mention")
-                    .xsmall()
-                    .outline()
-                    .label("@ file")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::PickMention, window, cx)
-                    }))
-                    .into_any_element(),
-                Button::new("suggest-compact")
-                    .xsmall()
-                    .outline()
-                    .label("Compact")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::Compact, window, cx)
-                    }))
-                    .into_any_element(),
-                Button::new("suggest-settings")
-                    .xsmall()
-                    .outline()
-                    .label("Settings")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::Settings, window, cx)
-                    }))
-                    .into_any_element(),
-            ];
-        }
-
-        let slash = trimmed
-            .strip_prefix('/')
-            .filter(|rest| !rest.is_empty() && !rest.chars().any(char::is_whitespace));
-        if let Some(rest) = slash {
-            {
-                let needle = rest.to_lowercase();
-                return self
-                    .commands
-                    .iter()
-                    .filter(|command| command.name.to_lowercase().contains(&needle))
-                    .take(6)
-                    .map(|command| {
-                        let name = command.name.clone();
-                        Button::new(format!("suggest-cmd-{name}"))
-                            .xsmall()
-                            .ghost()
-                            .label(format!("/{name}"))
-                            .tooltip(command.description.clone())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.run_command(&name, window, cx)
-                            }))
-                            .into_any_element()
-                    })
-                    .collect();
+        if items.is_empty() {
+            if let Some(query) = model::query(&text) {
+                rows.push(
+                    self.menu_note(theme, format!("No command matches /{query}"))
+                        .into_any_element(),
+                );
+            } else if let Some((_, query)) = model::mention_query(&text) {
+                rows.push(
+                    self.menu_note(theme, format!("No file matches @{query}"))
+                        .into_any_element(),
+                );
+            } else if text.trim().is_empty() {
+                // The TUI has no such hint, but the prompt is the only way in.
+                rows.push(
+                    self.menu_note(theme, "Type / for commands, @ for files, ! for bash".into())
+                        .into_any_element(),
+                );
+            }
+        } else {
+            let total = items.len();
+            let index = self.menu_index.min(total - 1);
+            let start = if total > ROWS {
+                (index + 1).saturating_sub(ROWS)
+            } else {
+                0
+            };
+            for (offset, pick) in items.iter().enumerate().skip(start).take(ROWS) {
+                let (name, detail, source) = match pick {
+                    MenuPick::Command(entry) => {
+                        (format!("/{}", entry.name), entry.detail(), entry.source)
+                    }
+                    MenuPick::File(path) => (format!("@{path}"), String::new(), "file"),
+                };
+                let pick = pick.clone();
+                rows.push(
+                    self.menu_row(theme, offset == index, name, detail, source)
+                        .id(ElementId::Name(format!("menu-row-{offset}").into()))
+                        .hover(|this| this.bg(theme.muted))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.menu_index = offset;
+                            this.accept_menu(pick.clone(), window, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
+            if total > 1 {
+                counter = Some(format!("{}/{} · ↑↓ move · Enter to run", index + 1, total));
             }
         }
 
-        if let Some(start) = trimmed.rfind('@') {
-            let query = trimmed[start + 1..].to_string();
-            if !query.chars().any(char::is_whitespace) {
-                return self
-                    .mention_matches(&query, 6)
-                    .into_iter()
-                    .map(|path| {
-                        let path = path.clone();
-                        Button::new(format!("suggest-file-{path}"))
-                            .xsmall()
-                            .ghost()
-                            .label(format!("@{path}"))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.insert_mention(&path, window, cx)
-                            }))
-                            .into_any_element()
-                    })
-                    .collect();
-            }
+        let mut menu = v_flex().gap_0p5().px_1();
+        if !rows.is_empty() {
+            menu = menu.children(rows);
         }
-
-        Vec::new()
+        if let Some(counter) = counter {
+            menu = menu.child(self.menu_note(theme, counter));
+        }
+        menu
     }
 
-    pub(super) fn composer_view(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn menu_row(
+        &self,
+        theme: &Theme,
+        selected: bool,
+        name: String,
+        detail: String,
+        source: &str,
+    ) -> Div {
+        let detail_color = if selected {
+            theme.accent_foreground
+        } else {
+            theme.muted_foreground
+        };
+        h_flex()
+            .w_full()
+            .gap_2()
+            .items_center()
+            .px_2()
+            .py_0p5()
+            .rounded(theme.radius)
+            .when(selected, |this| this.bg(theme.accent))
+            .child(
+                div()
+                    .w(px(190.))
+                    .flex_shrink_0()
+                    .truncate()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_sm()
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(detail_color)
+                    .child(detail),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(detail_color)
+                    .child(source.to_string()),
+            )
+    }
+
+    fn menu_note(&self, theme: &Theme, text: String) -> Div {
+        div()
+            .px_2()
+            .py_1()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(text)
+    }
+
+    pub(super) fn composer_view(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let streaming = self.status.streaming;
         let mut chips: Vec<Div> = Vec::new();
@@ -596,14 +512,7 @@ impl PiApp {
             .bg(theme.popover)
             .p_2()
             .gap_1()
-            .child({
-                let suggestions = self.suggestions(cx);
-                h_flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .px_1()
-                    .when(!suggestions.is_empty(), |this| this.children(suggestions))
-            })
+            .child(self.prompt_menu(&theme, cx))
             .child(Textarea::new(&self.composer).h(px(68.)).appearance(false))
             .child(
                 h_flex()
@@ -629,36 +538,6 @@ impl PiApp {
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.paste_image(cx)),
                             ),
-                    )
-                    .child(
-                        Button::new("open-bash")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Terminal)
-                            .tooltip("Run bash")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.action(UiAction::Bash, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("mention-file")
-                            .ghost()
-                            .xsmall()
-                            .label("@")
-                            .tooltip("Mention a project file")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.action(UiAction::PickMention, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("compact")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Layers)
-                            .tooltip("Compact session")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.action(UiAction::Compact, window, cx)
-                            })),
                     )
                     .child(div().flex_1())
                     .when(streaming, |this| {
@@ -949,28 +828,6 @@ impl PiApp {
 
         let mut actions = v_flex().gap_1().pt_2();
         actions = actions
-            .child(
-                Button::new("compact-now")
-                    .small()
-                    .outline()
-                    .w_full()
-                    .icon(IconName::Layers)
-                    .label("Compact…")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::Compact, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("export-html")
-                    .small()
-                    .outline()
-                    .w_full()
-                    .icon(IconName::Download)
-                    .label("Export HTML…")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::ExportHtml, window, cx)
-                    })),
-            )
             .when_some(self.last_export.clone(), |this, path| {
                 this.child(
                     h_flex()
@@ -1001,17 +858,6 @@ impl PiApp {
                         ),
                 )
             })
-            .child(
-                Button::new("clone-session")
-                    .small()
-                    .outline()
-                    .w_full()
-                    .icon(IconName::Copy)
-                    .label("Clone session")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::Clone, window, cx)
-                    })),
-            )
             .when(self.disconnected, |this| {
                 this.child(
                     Button::new("reconnect")
@@ -1025,40 +871,6 @@ impl PiApp {
                         })),
                 )
             })
-            .child(
-                Button::new("token-details")
-                    .small()
-                    .outline()
-                    .w_full()
-                    .icon(IconName::Gauge)
-                    .label("Token details…")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::Stats, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("copy-last-reply")
-                    .small()
-                    .outline()
-                    .w_full()
-                    .icon(IconName::Copy)
-                    .label("Copy last reply")
-                    .tooltip("Copy the authoritative last assistant reply")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::CopyLastReply, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("refresh")
-                    .small()
-                    .outline()
-                    .w_full()
-                    .icon(IconName::RefreshCw)
-                    .label("Refresh")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::Refresh, window, cx)
-                    })),
-            )
             .child(
                 divider(theme).child(
                     Button::new("retry-abort")
@@ -1429,16 +1241,6 @@ impl PiApp {
                     .map(|m| m.provider.clone())
                     .unwrap_or_default()
                     .to_string(),
-            )
-            .child(
-                Button::new("open-settings")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::SlidersHorizontal)
-                    .tooltip("Session settings")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.action(UiAction::Settings, window, cx)
-                    })),
             )
     }
 }

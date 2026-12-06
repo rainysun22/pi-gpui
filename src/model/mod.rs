@@ -13,6 +13,7 @@ mod message;
 mod meta;
 mod policy;
 mod prefs;
+mod prompt;
 mod skills;
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,7 @@ pub(crate) use message::*;
 pub(crate) use meta::*;
 pub(crate) use policy::*;
 pub(crate) use prefs::*;
+pub(crate) use prompt::*;
 pub(crate) use skills::*;
 pub(crate) use usage::*;
 pub(crate) use value::*;

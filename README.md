@@ -13,8 +13,9 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 - Streaming transcript with thinking blocks, tool cards (arguments, live output,
   duration, error state) and markdown rendering.
 - Composer with `Enter` to send, `Ctrl+Enter` to queue (`followUp`), `!command` for a
-  direct bash run, `@` for a project-file mention menu, inline image attachments
-  (path dialog or clipboard).
+  direct bash run and `@` for a project-file mention; inline image attachments (path
+  dialog or clipboard). The composer is the only place commands live — the title bar
+  and sidebar carry no action buttons for them.
 - Steering / follow-up mode toggles, queued-message chips, abort (also clears the queue).
 - Per-turn usage: input/output/cache tokens, cost, context percent, and a token
   breakdown dialog.
@@ -51,12 +52,22 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 
 **Agent integration**
 
-- Slash commands reported by pi (extensions, prompt templates, skills) in a command
-  menu: type `/` in an empty prompt (or press `Ctrl+K`) to search the list, `↑`/`↓` to
-  move and `Enter` to run; the same list also appears above the composer as you type.
-- `@` in the prompt opens the file menu, which offers the project's files (hidden and
-  build directories skipped) and writes `@path` back into the prompt; the matching
-  files are suggested above the composer while you type.
+- A command menu above the composer, the way pi's TUI shows it: type `/` and keep
+  typing to filter; `↑`/`↓` move the highlight (the window scrolls with it), `Enter`
+  runs the highlighted row, `Esc` closes the menu, a click takes any row. The
+  arrows and `Enter` are taken by an app-wide keystroke interceptor
+  (`actions.rs::intercept_menu_keys`) because the editor binds those keys itself. Rows are
+  pi's own commands (extensions, prompt templates, skills — `get_commands`) plus the
+  TUI built-ins the client can stand in for (`/new`, `/model`, `/thinking`,
+  `/compact`, `/session`, `/resume`, `/tree`, `/name`, `/fork`, `/clone`, `/export`,
+  `/copy`, `/settings`, `/stats`, `/cd`, `/sidebar`, `/inspector`, `/theme`,
+  `/refresh`, `/clear`, `/stop`). A built-in runs a client action or an RPC command;
+  pi's own commands are sent as `/<name>` so pi executes them. The list lives in
+  `src/model/prompt.rs`; commands the client cannot honour (`/login`, `/share`,
+  `/bug`, `/import`, `/quit`, …) are not offered at all.
+- `@` opens the file menu the same way: the project's files (hidden and build
+  directories skipped) filter as you type, and `Enter` writes `@path` back into the
+  prompt.
 - Full extension-UI protocol: `select`, `confirm`, `input`, `editor` render as dialogs
   and reply with the chosen value; dismissing one (Escape, the close button, the
   backdrop or Cancel) sends the protocol's `cancelled` response so extensions never
@@ -112,7 +123,6 @@ with a second implementation of pi's config merging, trust policy or session man
 | `Ctrl+N` | new session |
 | `Ctrl+R` | refresh state |
 | `Ctrl+B` | toggle sidebar |
-| `Ctrl+K` | search pi's slash commands |
 | `Ctrl+J` | toggle inspector |
 | `Ctrl+T` | toggle theme |
 | `Ctrl+Shift+M` | cycle model |

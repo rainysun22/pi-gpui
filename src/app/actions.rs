@@ -4,6 +4,15 @@
 
 use super::*;
 
+/// What the prompt menu hands back when a row (or Enter) is taken.
+#[derive(Clone)]
+pub(super) enum MenuPick {
+    /// A `/` command: a TUI built-in the client stands in for, or one pi runs.
+    Command(model::PromptEntry),
+    /// A project file for `@`.
+    File(String),
+}
+
 impl PiApp {
     // ------------------------------------------------------------ actions
 
@@ -16,7 +25,6 @@ impl PiApp {
                 | UiAction::AbortRetry
                 | UiAction::AbortBash
                 | UiAction::CycleModel
-                | UiAction::CycleThinking
                 | UiAction::CopyLastReply
                 | UiAction::LoadEntries
                 | UiAction::Refresh
@@ -33,11 +41,10 @@ impl PiApp {
                 self.begin_session_switch();
                 client.request("new_session", json!({}));
             }
-            UiAction::NewSessionFrom => self.open_new_session_dialog(window, cx),
             UiAction::Stop => self.stop_run(cx),
             UiAction::Reconnect => self.reconnect(window, cx),
             UiAction::Stats => self.open_stats_dialog(window, cx),
-            UiAction::About | UiAction::Settings => self.open_settings_dialog(window, cx),
+            UiAction::Settings => self.open_settings_dialog(window, cx),
             UiAction::ClearQueue => {
                 self.request_clear_queue(cx);
             }
@@ -51,9 +58,6 @@ impl PiApp {
             UiAction::CycleModel => {
                 client.request("cycle_model", json!({}));
                 self.say("Cycling model…");
-            }
-            UiAction::CycleThinking => {
-                client.request("cycle_thinking_level", json!({}));
             }
             UiAction::CopyLastReply => {
                 client.request("get_last_assistant_text", json!({}));
@@ -76,7 +80,6 @@ impl PiApp {
             UiAction::Bash => self.open_bash_dialog(window, cx),
             UiAction::AttachImage => self.open_attach_dialog(window, cx),
             UiAction::Rename => self.open_rename_dialog(window, cx),
-            UiAction::SwitchSession => self.open_switch_dialog(window, cx),
             UiAction::Fork => {
                 self.session_request("get_fork_messages", json!({}), cx);
                 self.open_fork_dialog(window, cx);
@@ -117,8 +120,6 @@ impl PiApp {
             UiAction::TabSession => self.inspector_tab = InspectorTab::Session,
             UiAction::TabTree => self.inspector_tab = InspectorTab::Tree,
             UiAction::TabBash => self.inspector_tab = InspectorTab::Bash,
-            UiAction::PickCommand => self.open_command_palette(window, cx),
-            UiAction::PickMention => self.open_mention_palette(window, cx),
         }
         cx.notify();
     }
@@ -131,6 +132,12 @@ impl PiApp {
         if !self.require_connection(cx) {
             return;
         }
+        // The menu above the prompt is the TUI's: Enter takes the first entry
+        // while a `/` name or `@` path is still being typed.
+        if let Some(pick) = self.menu_selection(&text) {
+            self.accept_menu(pick, window, cx);
+            return;
+        }
         if let Some(command) = text.strip_prefix('!') {
             let command = command.trim().to_string();
             self.composer
@@ -141,24 +148,32 @@ impl PiApp {
             return;
         }
 
-        // pi rejects a prompt for as long as a compaction runs, so hold the text
-        // and replay it from `compaction_end` instead of losing it to an error
-        // banner. Extension commands are the exception: pi runs those before
-        // that guard, so they go out immediately.
-        if self.status.compacting && !self.is_extension_command(&text) {
-            let images = std::mem::take(&mut self.pending_images);
-            self.held.push(text, images, submit == Submit::FollowUp);
-            self.composer
-                .update(cx, |state, cx| state.set_value("", window, cx));
-            self.say("Queued until compaction ends");
-            cx.notify();
-            return;
-        }
         let images = std::mem::take(&mut self.pending_images);
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
-        self.send_prompt(submit, text, images, cx);
+        self.deliver(submit, text, images, cx);
         cx.notify();
+    }
+
+    /// Hand one prompt to pi, or hold it until the running compaction ends.
+    ///
+    /// pi rejects a prompt for as long as a compaction runs, so the text is held
+    /// and replayed from `compaction_end` instead of being lost to an error
+    /// banner. Extension commands are the exception: pi runs those before that
+    /// guard, so they go out immediately.
+    fn deliver(
+        &mut self,
+        submit: Submit,
+        text: String,
+        images: Vec<(String, String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.status.compacting && !self.is_extension_command(&text) {
+            self.held.push(text, images, submit == Submit::FollowUp);
+            self.say("Queued until compaction ends");
+            return;
+        }
+        self.send_prompt(submit, text, images, cx);
     }
 
     /// Send one prompt: a fresh one, or one that waited out a compaction.
@@ -419,33 +434,178 @@ impl PiApp {
         crate::file_index::matching(&self.mention_files, query, limit)
     }
 
-    /// Insert `@path` at the end of the prompt: pi expands it when the prompt is
-    /// sent, so the text stays the source of truth.
-    pub(super) fn insert_mention(
+    /// Every row the prompt menu offers for what is typed so far.
+    pub(super) fn menu_items(&self, text: &str) -> Vec<MenuPick> {
+        const LIMIT: usize = 200;
+        if let Some(query) = model::query(text) {
+            return model::filter(&model::entries(&self.commands), query)
+                .into_iter()
+                .take(LIMIT)
+                .map(MenuPick::Command)
+                .collect();
+        }
+        match model::mention_query(text) {
+            Some((_, query)) => self
+                .mention_matches(&query, LIMIT)
+                .into_iter()
+                .map(MenuPick::File)
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The row Enter takes: the highlighted one, clamped to the list.
+    pub(super) fn menu_selection(&self, text: &str) -> Option<MenuPick> {
+        let items = self.menu_items(text);
+        if items.is_empty() {
+            return None;
+        }
+        items.get(self.menu_index.min(items.len() - 1)).cloned()
+    }
+
+    /// Take the menu keys before the editor binds them.
+    ///
+    /// The arrows, Tab and Enter all have bindings in the editor's own key
+    /// context, and gpui dispatches a matched binding before it calls key
+    /// listeners; the app-wide interceptor is the only hook that runs first.
+    /// It stops propagation so the caret stays where it was.
+    pub(super) fn intercept_menu_keys(&mut self, cx: &mut Context<Self>) -> Subscription {
+        let me = self.me.clone();
+        cx.intercept_keystrokes(move |event: &KeystrokeEvent, window, cx| {
+            let Some(this) = me.upgrade() else {
+                return;
+            };
+            let key = event.keystroke.key.clone();
+            if !matches!(key.as_str(), "up" | "down" | "enter" | "tab" | "escape") {
+                return;
+            }
+            let open = this.read(cx).composer_focused(window, cx);
+            if !open {
+                return;
+            }
+            let text = this.read(cx).composer.read(cx).value().to_string();
+            if this.read(cx).menu_items(&text).is_empty() {
+                return;
+            }
+            this.update(cx, |this, cx| this.menu_key(&event.keystroke, window, cx));
+            cx.stop_propagation();
+        })
+    }
+
+    /// Whether the prompt editor owns the focus right now.
+    fn composer_focused(&self, window: &Window, cx: &App) -> bool {
+        self.composer.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// Keys the menu owns while it is open.
+    pub(super) fn menu_key(
         &mut self,
-        path: &str,
+        keystroke: &Keystroke,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let current = self.composer.read(cx).value().to_string();
-        let gap = if current.is_empty() || current.ends_with(' ') {
-            ""
-        } else {
-            " "
-        };
-        let next = format!("{current}{gap}@{path} ");
-        self.composer
-            .update(cx, |state, cx| state.set_value(next, window, cx));
+        let m = keystroke.modifiers;
+        if m.control || m.alt || m.platform || m.shift || m.function {
+            return;
+        }
+        let text = self.composer.read(cx).value().to_string();
+        let items = self.menu_items(&text);
+        if items.is_empty() {
+            return;
+        }
+        match keystroke.key.as_str() {
+            "up" => {
+                self.menu_index = self.menu_index.saturating_sub(1);
+            }
+            "down" => {
+                if self.menu_index + 1 < items.len() {
+                    self.menu_index += 1;
+                }
+            }
+            "enter" | "tab" => {
+                let index = self.menu_index.min(items.len() - 1);
+                self.accept_menu(items[index].clone(), window, cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
-    /// Run one of pi's slash commands the way its own editor does: the name
-    /// goes into the prompt and is submitted straight away, so pi executes the
-    /// extension command or expands the prompt template/skill.
-    pub(super) fn run_command(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.composer.update(cx, |state, cx| {
-            state.set_value(format!("/{name}"), window, cx)
-        });
-        self.submit(Submit::Send, window, cx);
+    /// Take a menu entry: run a command, or write a path into the prompt.
+    pub(super) fn accept_menu(
+        &mut self,
+        pick: MenuPick,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match pick {
+            MenuPick::Command(entry) => {
+                self.composer
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.run_prompt_entry(&entry, window, cx);
+            }
+            MenuPick::File(path) => {
+                let text = self.composer.read(cx).value().to_string();
+                let next = match model::mention_query(&text) {
+                    Some((at, _)) => format!("{}@{} ", &text[..at], path),
+                    None => format!("{text}@{path} "),
+                };
+                self.composer
+                    .update(cx, |state, cx| state.set_value(next, window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Run one entry of the prompt menu.
+    fn run_prompt_entry(
+        &mut self,
+        entry: &model::PromptEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(action) = entry.action else {
+            // pi's own command: send its name so pi runs it, exactly as the TUI
+            // does after completing the name.
+            self.deliver(Submit::Send, format!("/{}", entry.name), Vec::new(), cx);
+            return;
+        };
+        use model::PromptAction as Action;
+        match action {
+            Action::NewSession => self.action(UiAction::NewSession, window, cx),
+            Action::Compact => self.action(UiAction::Compact, window, cx),
+            Action::PickModel => self.action(UiAction::PickModel, window, cx),
+            Action::PickThinking => self.action(UiAction::PickThinking, window, cx),
+            Action::Rename => self.action(UiAction::Rename, window, cx),
+            Action::Settings => self.action(UiAction::Settings, window, cx),
+            Action::Sessions => {
+                self.show_sidebar = true;
+                cx.notify();
+            }
+            Action::SessionInfo => {
+                self.show_inspector = true;
+                self.inspector_tab = InspectorTab::Session;
+                cx.notify();
+            }
+            Action::Tree => {
+                self.show_inspector = true;
+                self.inspector_tab = InspectorTab::Tree;
+                cx.notify();
+            }
+            Action::Fork => self.action(UiAction::Fork, window, cx),
+            Action::Clone => self.action(UiAction::Clone, window, cx),
+            Action::ExportHtml => self.action(UiAction::ExportHtml, window, cx),
+            Action::Refresh => self.refresh(cx),
+            Action::Workdir => self.action(UiAction::PickWorkdir, window, cx),
+            Action::Sidebar => self.action(UiAction::ToggleSidebar, window, cx),
+            Action::Inspector => self.action(UiAction::ToggleInspector, window, cx),
+            Action::Theme => self.action(UiAction::ToggleTheme, window, cx),
+            Action::Stats => self.action(UiAction::Stats, window, cx),
+            Action::ClearQueue => self.action(UiAction::ClearQueue, window, cx),
+            Action::Stop => self.action(UiAction::Stop, window, cx),
+            Action::CopyLastReply => self.action(UiAction::CopyLastReply, window, cx),
+        }
     }
 
     // ------------------------------------------------------- pi's files

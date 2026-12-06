@@ -41,10 +41,10 @@
 | 扩展 · UI 子协议（select/confirm/input/editor、notify、setStatus、setWidget、setTitle、编辑器文本） | ✅ | `extension_ui_request` → 原生对话框/状态区，答复 `extension_ui_response`（`src/app/transport.rs:265`、`:977`、`:1047`、`:1122`） | — | 已达标 |
 | 扩展 · 错误可见性 | ✅ | `extension_error` 事件 + stderr 横幅（`src/app/transport.rs:167` 起分支、`src/app/transport.rs:291`） | — | 已达标 |
 | 扩展 · 自定义 header/footer/custom screen 组件 | ❌ | — | 无（组件模型绑定 TUI，`pi/docs/tui.md`） | **不接**：Extension UI 的对话框/通知已覆盖等价需求 |
-| 资源 · Skills / Commands 列表（名称·描述·来源·路径） | ✅ | `get_commands` 元数据；命令面板（`/` 或 `Ctrl+K`，`src/app/dialogs.rs:521`）+ Settings 面板展示 | — | 已达标（正文不读，见下行） |
-| 交互 · 斜杠命令菜单（搜索/↑↓/Enter 执行） | ✅ | 本地 `Command` 面板：`open_command_palette`（`src/app/dialogs.rs:521`）、`run_command`（`src/app/actions.rs:444`），数据仅来自 `get_commands` | 官方 TUI 用 `pi-tui` 的斜杠补全（`pi/dist/modes/interactive/interactive-mode.js:2867`） | 已达标：客户端只做检索与提交，执行仍走 `prompt` |
-| 交互 · 输入框自动建议列表 | ✅ | `PiApp::suggestions`（`src/app/panes.rs:458`）：空提示给入口、`/` 匹配命令、`@` 匹配文件，点击只调用既有 RPC 或写入文本 | — | 已达标（纯本地 UI，不发 RPC） |
-| 交互 · `@` 文件提及（路径提示） | ✅ | `crate::file_index`（`src/file_index.rs`）只读列目录，`open_mention_palette`（`src/app/dialogs.rs:618`）写回 `@path` 纯文本（pi 不解析，模型自行 `read`） | 官方 TUI 同样只插入 `@path` 文本（`pi-tui/dist/autocomplete.js:312`、`:366`）；`pi/docs/rpc.md:20` 只禁止 CLI 式 `@file` 参数，`prompt` 文本不受影响 | 已达标：客户端只提示路径，不读文件内容 |
+| 资源 · Skills / Commands 列表（名称·描述·来源·路径） | ✅ | `get_commands` 元数据；输入框上方的命令菜单（`src/model/prompt.rs`、`src/app/panes.rs::prompt_menu`）+ Settings 面板展示 | — | 已达标（正文不读，见下行） |
+| 交互 · 斜杠命令菜单（输入即筛，Enter 执行） | ✅ | 与 TUI 同位置的内联菜单：`model::query`/`model::filter`（`src/model/prompt.rs`）+ `panes::prompt_menu` + `actions::menu_default`/`accept_menu`/`run_prompt_entry`；内置命令映射客户端动作，pi 的命令仍以 `/<name>` 走 `prompt` | 官方 TUI 用 `pi-tui` 的斜杠补全（`pi/dist/modes/interactive/interactive-mode.js:2867`） | 已达标：菜单在聊天框上方，标题栏/侧栏不再有命令按钮 |
+| 交互 · 输入框建议/菜单状态 | ✅ | 同一菜单兼作建议行：空提示给用法提示、`/` 给命令、`@` 给文件（`src/app/panes.rs::prompt_menu`），不发 RPC | — | 已达标（纯本地 UI） |
+| 交互 · `@` 文件提及（路径提示） | ✅ | `crate::file_index`（`src/file_index.rs`）只读列目录，同一内联菜单写回 `@path` 纯文本（pi 不解析，模型自行 `read`） | 官方 TUI 同样只插入 `@path` 文本（`pi-tui/dist/autocomplete.js:312`、`:366`）；`pi/docs/rpc.md:20` 只禁止 CLI 式 `@file` 参数，`prompt` 文本不受影响 | 已达标：客户端只提示路径，不读文件内容 |
 | 资源 · 技能/命令正文查看 | ❌ | — | 无 RPC，且不提供资源正文读取入口（`pi/docs/rpc-commands.md:788` 只给 `path`） | **暂不支持**：不自读文件，等官方 `read_resource` 类接口 |
 | 设置 · pi 配置只读展示（global + project，原始值） | ✅ | `src/pi_files.rs::load` 读 `<agentDir>/settings.json` 与 `<cwd>/.pi/settings.json`：`SettingsFile::rows` 文档键优先、未知键保留、值原样 JSON；设置对话框 `PI SETTINGS · GLOBAL` / `PI SETTINGS · PROJECT` 两区并列展示（`src/app/dialogs.rs::open_settings_dialog`）；不合并、不写回，项目区在未信任时标注「pi 仅在信任时应用」 | 无 RPC；官方无读取入口 | 已达标：展示来源与原文，不伪装运行时生效值 |
 | 设置 · 自定义 provider（`models.json` 只读） | ✅ | `src/pi_files.rs::Provider` 只取 `providers.<name>.baseUrl` / `api` / `models[].id`（排序），`apiKey` 从不读取；对话框 `MODELS.JSON (READ-ONLY)` 区 | 无 RPC | 已达标：不读密钥 |

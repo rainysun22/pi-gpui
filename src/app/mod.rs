@@ -52,8 +52,7 @@ actions!(
         ToggleInspectorShortcut,
         ToggleThemeShortcut,
         CycleModelShortcut,
-        PasteImageShortcut,
-        CommandPaletteShortcut
+        PasteImageShortcut
     ]
 );
 
@@ -74,8 +73,6 @@ enum Submit {
 enum UiAction {
     Refresh,
     NewSession,
-    /// New session seeded from an existing one (`new_session.parentSession`).
-    NewSessionFrom,
     Stop,
     ClearQueue,
     PickModel,
@@ -85,7 +82,6 @@ enum UiAction {
     Bash,
     AttachImage,
     Rename,
-    SwitchSession,
     Fork,
     Clone,
     ExportHtml,
@@ -102,15 +98,9 @@ enum UiAction {
     AbortBash,
     Reconnect,
     Stats,
-    About,
     /// Pick the directory pi runs in (restarts the child in it).
     PickWorkdir,
-    /// Open the slash-command menu pi's own editor shows.
-    PickCommand,
-    /// Open the `@` file menu pi's editor offers while writing a prompt.
-    PickMention,
     CycleModel,
-    CycleThinking,
     CopyLastReply,
     LoadEntries,
 }
@@ -138,6 +128,8 @@ pub struct PiApp {
     /// Project files a prompt can mention with `@`, relative to `cwd`.
     mention_files: Vec<String>,
     mention_loading: bool,
+    /// Which prompt-menu row the arrows have moved to.
+    menu_index: usize,
     /// GPUI's own preferences, stored separately from pi's settings.
     prefs: model::Prefs,
     /// True while a background scan of pi's files runs.
@@ -218,6 +210,8 @@ pub struct PiApp {
     last_late_response: Option<String>,
     late_responses: usize,
     me: WeakEntity<PiApp>,
+    /// The app-wide keystroke interceptor that hands the menu its keys.
+    _menu_keys: Option<Subscription>,
 }
 
 /// One session-log entry, as returned by the `get_entries` RPC command.
@@ -302,7 +296,6 @@ impl PiApp {
             KeyBinding::new("ctrl-t", ToggleThemeShortcut, None),
             KeyBinding::new("ctrl-shift-m", CycleModelShortcut, None),
             KeyBinding::new("ctrl-shift-v", PasteImageShortcut, None),
-            KeyBinding::new("ctrl-k", CommandPaletteShortcut, None),
         ]);
 
         let composer = cx.new(|cx| {
@@ -340,6 +333,7 @@ impl PiApp {
             pi_version: None,
             mention_files: Vec::new(),
             mention_loading: false,
+            menu_index: 0,
             prefs: model::Prefs::load(),
             facts_loading: false,
             session_filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions")),
@@ -395,6 +389,7 @@ impl PiApp {
             last_late_response: None,
             late_responses: 0,
             me: cx.entity().downgrade(),
+            _menu_keys: None,
         };
 
         cx.subscribe_in(
@@ -409,27 +404,12 @@ impl PiApp {
                     };
                     this.submit(submit, window, cx);
                 }
-                // A slash where the prompt was empty is pi's command menu: the
-                // menu owns the text from here on, so the editor gives it up.
+                // The menu above the prompt follows every keystroke: `/` names,
+                // `@` paths, and the hint when the prompt is empty.
                 InputEvent::Change => {
-                    let value = this.composer.read(cx).value().to_string();
-                    if value == "/" {
-                        this.composer
-                            .update(cx, |state, cx| state.set_value("", window, cx));
-                        this.action(UiAction::PickCommand, window, cx);
-                    } else if let Some(head) = value.strip_suffix('@') {
-                        // `@` after a word starts a mention; the picker writes the
-                        // token back, so the `@` itself does not stay in the prompt.
-                        if head.is_empty() || head.ends_with(char::is_whitespace) {
-                            let head = head.to_string();
-                            this.composer
-                                .update(cx, |state, cx| state.set_value(head, window, cx));
-                            this.action(UiAction::PickMention, window, cx);
-                        }
-                    } else {
-                        // The suggestion row under the prompt follows every keystroke.
-                        cx.notify();
-                    }
+                    // A new query starts its own list from the top.
+                    this.menu_index = 0;
+                    cx.notify()
                 }
                 _ => {}
             },
@@ -481,6 +461,8 @@ impl PiApp {
 
         let composer = app.composer.clone();
         composer.update(cx, |state, cx| state.focus(window, cx));
+
+        app._menu_keys = Some(app.intercept_menu_keys(cx));
         app.refresh(cx);
         match launch_error {
             Some(error) => app.fail_banner(error),
@@ -548,9 +530,6 @@ impl Render for PiApp {
                 this.action(UiAction::CycleModel, window, cx)
             }))
             .on_action(cx.listener(|this, _: &PasteImageShortcut, _, cx| this.paste_image(cx)))
-            .on_action(cx.listener(|this, _: &CommandPaletteShortcut, window, cx| {
-                this.action(UiAction::PickCommand, window, cx)
-            }))
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
