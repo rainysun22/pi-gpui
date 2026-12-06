@@ -95,6 +95,14 @@ pub(super) fn entry_label(entry: &Value) -> String {
 /// Condense one `get_entries` entry into a display row.
 pub(super) fn entry_row(value: &Value) -> EntryRow {
     let kind = model::s(value, "type");
+    let role = value
+        .get("message")
+        .map(|message| model::s(message, "role"))
+        .unwrap_or_default();
+    let tool = value
+        .get("message")
+        .map(|message| model::s(message, "toolName"))
+        .unwrap_or_default();
     let preview = if let Some(message) = value.get("message") {
         let id = model::s(value, "id");
         let msg = Msg::from_value(message, id);
@@ -117,6 +125,10 @@ pub(super) fn entry_row(value: &Value) -> EntryRow {
         id: model::s(value, "id"),
         kind,
         preview,
+        clock: model::clock(&model::s(value, "timestamp")),
+        role,
+        tool,
+        stamp_ms: crate::session_index::parse_iso_ms(&model::s(value, "timestamp")).unwrap_or(0.0),
     }
 }
 

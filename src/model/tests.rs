@@ -521,6 +521,7 @@ mod policy_tests {
                 id: "a".into(),
                 kind: "message".into(),
                 preview: "user: hi".into(),
+                ..Default::default()
             }
         ));
         assert!(!upsert_entry(
@@ -529,6 +530,7 @@ mod policy_tests {
                 id: "a".into(),
                 kind: "message".into(),
                 preview: "user: hi there".into(),
+                ..Default::default()
             }
         ));
         assert_eq!(rows.len(), 1);
@@ -539,10 +541,68 @@ mod policy_tests {
                 id: "b".into(),
                 kind: "model_change".into(),
                 preview: "anthropic / x".into(),
+                ..Default::default()
             }
         ));
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].id, "b");
+    }
+
+    #[test]
+    fn entry_rows_land_in_the_lane_their_role_names() {
+        let lane = |role: &str, tool: &str| {
+            EntryRow {
+                role: role.to_string(),
+                tool: tool.to_string(),
+                ..Default::default()
+            }
+            .lane()
+        };
+        assert_eq!(lane("user", ""), Lane::Input);
+        assert_eq!(lane("assistant", ""), Lane::Model);
+        assert_eq!(lane("toolResult", "bash"), Lane::Tool);
+        assert_eq!(lane("", ""), Lane::Other);
+        // A row with a tool name is a tool call even without a known role.
+        assert_eq!(lane("custom", "read"), Lane::Tool);
+    }
+
+    #[test]
+    fn clocks_come_from_the_timestamp_and_never_get_invented() {
+        assert_eq!(clock("2026-12-03T14:05:00.000Z"), "14:05:00");
+        assert_eq!(clock("2026-12-03T14:05:00+08:00"), "14:05:00");
+        assert_eq!(clock(""), "");
+        assert_eq!(clock("2026-12-03"), "");
+        assert_eq!(clock("not a timestamp"), "");
+    }
+
+    #[test]
+    fn the_track_places_entries_by_their_own_timestamp() {
+        let first = 1_000.0;
+        let last = 2_000.0;
+        assert_eq!(track_left(1_000.0, first, last, 640.0), 0.0);
+        assert_eq!(track_left(1_500.0, first, last, 640.0), 320.0);
+        // Never past the end of the band, and never negative.
+        assert_eq!(track_left(2_000.0, first, last, 640.0), 637.0);
+        assert_eq!(track_left(9_000.0, first, last, 640.0), 637.0);
+        // pi sent no timestamp, or there is only one entry: sit at the start.
+        assert_eq!(track_left(0.0, first, last, 640.0), 0.0);
+        assert_eq!(track_left(1_000.0, 5.0, 5.0, 640.0), 0.0);
+    }
+
+    #[test]
+    fn the_filter_searches_the_row_without_case() {
+        let row = EntryRow {
+            id: "e1".into(),
+            kind: "message".into(),
+            preview: "user: Fix The Tests".into(),
+            clock: "14:05:00".into(),
+            role: "user".into(),
+            tool: String::new(),
+            stamp_ms: 0.0,
+        };
+        assert!(row.haystack().contains("fix the tests"));
+        assert!(row.haystack().contains("14:05"));
+        assert!(!row.haystack().contains("cargo"));
     }
 
     #[test]
@@ -551,6 +611,7 @@ mod policy_tests {
             id: "e1".into(),
             kind: "message".into(),
             preview: "user: hello".into(),
+            ..Default::default()
         };
         assert_eq!(row.kind, "message");
         // The payload shape `entry_appended` uses.
@@ -715,6 +776,7 @@ mod p2_tests {
             id: id.to_string(),
             kind: kind.to_string(),
             preview: String::new(),
+            ..Default::default()
         }
     }
 

@@ -59,8 +59,36 @@ actions!(
 #[derive(Clone, Copy, PartialEq)]
 enum InspectorTab {
     Session,
-    Tree,
     Bash,
+}
+
+/// Which slice of the session log the tree dialog lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TreeView {
+    All,
+    Turns,
+    Tools,
+}
+
+impl TreeView {
+    const ALL: [TreeView; 3] = [TreeView::All, TreeView::Turns, TreeView::Tools];
+
+    fn label(self) -> &'static str {
+        match self {
+            TreeView::All => "All",
+            TreeView::Turns => "Turns",
+            TreeView::Tools => "Tools",
+        }
+    }
+
+    /// `None` keeps every row.
+    fn wants(self, row: &model::EntryRow) -> bool {
+        match self {
+            TreeView::All => true,
+            TreeView::Turns => matches!(row.lane(), model::Lane::Input | model::Lane::Model),
+            TreeView::Tools => row.lane() == model::Lane::Tool,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,8 +103,6 @@ enum UiAction {
     NewSession,
     Stop,
     ClearQueue,
-    PickModel,
-    PickThinking,
     Settings,
     Compact,
     Bash,
@@ -93,8 +119,9 @@ enum UiAction {
     ToggleSidebar,
     ToggleInspector,
     TabSession,
-    TabTree,
     TabBash,
+    /// Open the session tree and trajectory dialog.
+    TabTree,
     AbortBash,
     Reconnect,
     Stats,
@@ -152,6 +179,11 @@ pub struct PiApp {
     show_sidebar: bool,
     show_inspector: bool,
     inspector_tab: InspectorTab,
+    /// Which lane the tree dialog lists.
+    tree_view: TreeView,
+    /// Search box inside the tree dialog.
+    tree_filter: Entity<InputState>,
+    _tree_filter: Option<Subscription>,
     composer: Entity<TextareaState>,
     scroller: Entity<MessageScrollerState>,
     name_input: Entity<InputState>,
@@ -356,6 +388,9 @@ impl PiApp {
             show_sidebar: true,
             show_inspector: true,
             inspector_tab: InspectorTab::Session,
+            tree_view: TreeView::All,
+            tree_filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter entries")),
+            _tree_filter: None,
             composer,
             scroller,
             name_input,
@@ -463,6 +498,16 @@ impl PiApp {
         composer.update(cx, |state, cx| state.focus(window, cx));
 
         app._menu_keys = Some(app.intercept_menu_keys(cx));
+        let tree_filter = app.tree_filter.clone();
+        app._tree_filter = Some(cx.subscribe_in(
+            &tree_filter,
+            window,
+            |_app, _input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
         app.refresh(cx);
         match launch_error {
             Some(error) => app.fail_banner(error),

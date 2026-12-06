@@ -290,6 +290,16 @@ impl PiApp {
                             .items_center()
                             .child(format!("{}", self.sessions.len()))
                             .child(
+                                Button::new("new-session")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Plus)
+                                    .tooltip("Start a new session")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.action(UiAction::NewSession, window, cx)
+                                    })),
+                            )
+                            .child(
                                 Button::new("refresh-sessions")
                                     .ghost()
                                     .xsmall()
@@ -305,6 +315,18 @@ impl PiApp {
             .child(self.workdir_line(&theme, cx))
             .child(self.session_list(&theme, cx))
             .child(div().flex_1())
+            .child(
+                Button::new("open-settings")
+                    .ghost()
+                    .xsmall()
+                    .w_full()
+                    .icon(IconName::Settings)
+                    .label("Settings")
+                    .tooltip("Models, pi's files and this app's preferences")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.action(UiAction::Settings, window, cx)
+                    })),
+            )
     }
 
     pub(super) fn transcript(&self, cx: &mut Context<Self>) -> Div {
@@ -690,21 +712,18 @@ impl PiApp {
         let theme = cx.theme().clone();
         let selected = match self.inspector_tab {
             InspectorTab::Session => 0,
-            InspectorTab::Tree => 1,
-            InspectorTab::Bash => 2,
+            InspectorTab::Bash => 1,
         };
         let tabs = TabBar::new("inspector-tabs")
             .selected_index(selected)
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 let action = match index {
-                    1 => UiAction::TabTree,
-                    2 => UiAction::TabBash,
+                    1 => UiAction::TabBash,
                     _ => UiAction::TabSession,
                 };
                 this.action(action, window, cx);
             }))
             .child(Tab::new().label("Session"))
-            .child(Tab::new().label("Tree"))
             .child(Tab::new().label("Bash"));
 
         v_flex()
@@ -714,11 +733,29 @@ impl PiApp {
             .border_l_1()
             .border_color(theme.border)
             .bg(theme.sidebar)
-            .child(div().px_2().pt_2().child(tabs))
+            .child(
+                h_flex()
+                    .px_2()
+                    .pt_2()
+                    .gap_1()
+                    .items_center()
+                    .justify_between()
+                    .child(tabs)
+                    .child(
+                        Button::new("open-tree")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::ListTree)
+                            .label("Tree")
+                            .tooltip("Session tree and trajectory")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.action(UiAction::TabTree, window, cx)
+                            })),
+                    ),
+            )
             .child({
                 let body: AnyElement = match self.inspector_tab {
                     InspectorTab::Session => self.inspector_session(&theme, cx).into_any_element(),
-                    InspectorTab::Tree => self.inspector_tree(&theme, cx).into_any_element(),
                     InspectorTab::Bash => self.inspector_bash(&theme, cx).into_any_element(),
                 };
                 body
@@ -941,149 +978,6 @@ impl PiApp {
                             })),
                     ),
             )
-    }
-
-    pub(super) fn inspector_tree(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for entry in &self.tree {
-            let indent = 8.0 * entry.depth as f32;
-            rows.push(
-                h_flex()
-                    .id(format!("tree-{}", entry.id))
-                    .gap_1()
-                    .items_center()
-                    .py_0p5()
-                    .pl(px(indent))
-                    .text_xs()
-                    .child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child(entry_icon(&entry.kind)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(if entry.depth == 0 {
-                                theme.foreground
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .child(truncate(&entry.label, 60)),
-                    )
-                    .into_any_element(),
-            );
-        }
-        if rows.is_empty() {
-            rows.push(
-                div()
-                    .p_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("No entries yet.")
-                    .into_any_element(),
-            );
-        }
-        let mut entry_rows: Vec<Div> = Vec::new();
-        for entry in &self.entries {
-            entry_rows.push(
-                v_flex()
-                    .py_1()
-                    .gap_0p5()
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .text_xs()
-                            .child(
-                                div()
-                                    .text_color(theme.muted_foreground)
-                                    .child(entry_icon(&entry.kind)),
-                            )
-                            .child(
-                                div()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_color(theme.muted_foreground)
-                                    .child(truncate(&entry.id, 10)),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                div()
-                                    .text_color(theme.muted_foreground)
-                                    .child(entry.kind.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.foreground)
-                            .child(truncate(&entry.preview, 90)),
-                    ),
-            );
-        }
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .p_2()
-            .gap_2()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .text_xs()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_color(theme.muted_foreground)
-                            .child("SESSION TREE"),
-                    )
-                    .child(
-                        Button::new("entries-load")
-                            .ghost()
-                            .xsmall()
-                            .label("entries")
-                            .tooltip("Load session entries")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.action(UiAction::LoadEntries, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("tree-refresh")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::RefreshCw)
-                            .tooltip("Refresh tree")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.action(UiAction::Refresh, window, cx)
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .id("inspector-tree")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .gap_0p5()
-                    .child(v_flex().gap_0().children(rows)),
-            )
-            .when(!self.entries.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("SESSION ENTRIES  {}", self.entries.len())),
-                )
-                .child(
-                    div()
-                        .id("inspector-entries")
-                        .max_h(px(200.))
-                        .flex_shrink_0()
-                        .overflow_y_scroll()
-                        .child(v_flex().gap_0().children(entry_rows)),
-                )
-            })
     }
 
     pub(super) fn inspector_bash(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {

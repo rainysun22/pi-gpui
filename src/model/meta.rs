@@ -82,12 +82,82 @@ pub(crate) struct EntryInfo {
     pub depth: usize,
 }
 
-/// One session-log entry as the inspector shows it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// One session-log entry as the tree view shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EntryRow {
     pub id: String,
     pub kind: String,
     pub preview: String,
+    /// `HH:MM:SS` of the entry's own timestamp; empty when pi sent none.
+    pub clock: String,
+    /// Message role (`user`, `assistant`, `toolResult`, …) or empty.
+    pub role: String,
+    /// Tool name for a tool result, empty otherwise.
+    pub tool: String,
+    /// Milliseconds of the entry's timestamp, `0` when pi sent none. Only used
+    /// to place the entry on the track.
+    pub stamp_ms: f64,
+}
+
+/// Where an entry sits on the track, as a horizontal offset in `width` pixels.
+///
+/// Entries pi sent without a timestamp collapse to the start of the band; a
+/// single-entry session has no span, so everything sits at zero.
+pub(crate) fn track_left(stamp_ms: f64, first: f64, last: f64, width: f32) -> f32 {
+    if stamp_ms <= 0.0 || last <= first {
+        return 0.0;
+    }
+    (((stamp_ms - first) / (last - first)) as f32 * width).clamp(0.0, (width - 3.0).max(0.0))
+}
+
+/// Which lane of the track an entry belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    Input,
+    Model,
+    Tool,
+    Other,
+}
+
+impl Lane {
+    pub fn label(self) -> &'static str {
+        match self {
+            Lane::Input => "Input",
+            Lane::Model => "Model",
+            Lane::Tool => "Tool",
+            Lane::Other => "Other",
+        }
+    }
+}
+
+impl EntryRow {
+    pub fn lane(&self) -> Lane {
+        match self.role.as_str() {
+            "user" => Lane::Input,
+            "assistant" => Lane::Model,
+            "toolResult" | "tool" | "toolUse" => Lane::Tool,
+            _ if !self.tool.is_empty() => Lane::Tool,
+            _ => Lane::Other,
+        }
+    }
+
+    /// Text the tree view searches.
+    pub fn haystack(&self) -> String {
+        format!(
+            "{} {} {} {}",
+            self.clock, self.kind, self.tool, self.preview
+        )
+        .to_lowercase()
+    }
+}
+
+/// `2026-12-03T14:05:00.000Z` -> `14:05:00`; anything else stays empty rather
+/// than guessing a time pi did not send.
+pub fn clock(iso: &str) -> String {
+    match iso.get(11..19) {
+        Some(time) if time.as_bytes().get(2) == Some(&b':') => time.to_string(),
+        _ => String::new(),
+    }
 }
 
 /// Keep the entry list in step with `entry_appended` without a reload.
@@ -98,6 +168,9 @@ pub fn upsert_entry(rows: &mut Vec<EntryRow>, row: EntryRow) -> bool {
     if let Some(existing) = rows.iter_mut().find(|existing| existing.id == row.id) {
         existing.kind = row.kind;
         existing.preview = row.preview;
+        existing.clock = row.clock;
+        existing.role = row.role;
+        existing.tool = row.tool;
         return false;
     }
     rows.push(row);

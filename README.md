@@ -14,8 +14,9 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
   duration, error state) and markdown rendering.
 - Composer with `Enter` to send, `Ctrl+Enter` to queue (`followUp`), `!command` for a
   direct bash run and `@` for a project-file mention; inline image attachments (path
-  dialog or clipboard). The composer is the only place commands live — the title bar
-  and sidebar carry no action buttons for them.
+  dialog or clipboard). Slash commands live only in the composer menu; the two things
+  that are not commands but belong to the window — a new session and the settings page
+  — are the sidebar's `+` button and its bottom-left `Settings` row.
 - Steering / follow-up mode toggles, queued-message chips, abort (also clears the queue).
 - Per-turn usage: input/output/cache tokens, cost, context percent, and a token
   breakdown dialog.
@@ -46,9 +47,19 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 
 - *Session*: id, model, thinking level, cwd, message/token/cost/context stats, toggles
   for auto-compaction and auto-retry, steering mode, abort, reconnect.
-- *Tree*: session tree (model/thinking/compaction/retry entries) plus the raw session
-  entry list with ids and previews.
 - *Bash*: command history with output, exit codes and per-command cancel.
+
+**Tree**
+
+The `Tree` button at the right of the inspector tabs opens the session log as a
+trajectory: one strip per lane (`Input`, `Model`, `Tool`, `Other`) where each block
+sits at its entry's own timestamp (so a pause shows as a gap, and the first and last
+clock labels bound the band), the branch pi reports in `get_tree` on the left (with
+entry ids), and the entries themselves on the right — `HH:MM:SS`, the role or tool
+name, and the preview. `All` / `Turns` / `Tools` narrow the list, the filter box
+searches time, kind, tool and text, and `Load entries` pulls new rows incrementally.
+The dialog re-reads the app each time it renders, so changing the view or typing in
+the filter updates it in place.
 
 **Agent integration**
 
@@ -58,13 +69,16 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
   arrows and `Enter` are taken by an app-wide keystroke interceptor
   (`actions.rs::intercept_menu_keys`) because the editor binds those keys itself. Rows are
   pi's own commands (extensions, prompt templates, skills — `get_commands`) plus the
-  TUI built-ins the client can stand in for (`/new`, `/model`, `/thinking`,
-  `/compact`, `/session`, `/resume`, `/tree`, `/name`, `/fork`, `/clone`, `/export`,
-  `/copy`, `/settings`, `/stats`, `/cd`, `/sidebar`, `/inspector`, `/theme`,
-  `/refresh`, `/clear`, `/stop`). A built-in runs a client action or an RPC command;
-  pi's own commands are sent as `/<name>` so pi executes them. The list lives in
-  `src/model/prompt.rs`; commands the client cannot honour (`/login`, `/share`,
-  `/bug`, `/import`, `/quit`, …) are not offered at all.
+  TUI built-ins that act on the conversation (`/compact`, `/session`, `/resume`,
+  `/name`, `/fork`, `/clone`, `/export`, `/copy`, `/stats`, `/cd`, `/sidebar`,
+  `/inspector`, `/theme`, `/refresh`, `/clear`, `/stop`). A built-in runs
+  a client action or an RPC command; pi's own commands are sent as `/<name>` so pi
+  executes them. The list lives in `src/model/prompt.rs`. Chrome owns `/new`
+  (sidebar `+`), `/settings` (sidebar bottom) and `/tree` (the inspector's `Tree`
+  button); `/model`, `/thinking`, `/login`,
+  `/logout` and `/scoped-models` are one screen — *Model* — inside the settings page.
+  Commands the client cannot honour (`/share`, `/bug`, `/import`, `/quit`, …) are not
+  offered at all.
 - `@` opens the file menu the same way: the project's files (hidden and build
   directories skipped) filter as you type, and `Enter` writes `@path` back into the
   prompt.
@@ -74,8 +88,9 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
   hang waiting for an answer. `notify`, `setStatus`, `setWidget`, `setTitle` and
   `set_editor_text` update the banner, status bar, composer surroundings and window
   title.
-- Model picker with pricing/context metadata, thinking-level picker, model and thinking
-  cycling, auto-compaction/retry switches.
+- Model picker with pricing/context metadata and a thinking-level picker, both opened
+  from the settings page's bottom-left buttons; auto-compaction, auto-retry, steering
+  and follow-up modes sit on the same page next to them.
 - Compaction events (manual or automatic) drive the inspector's compaction state and
   leave a "last compaction" note with token counts or the failure reason. Text typed
   while a compaction runs is held locally as `held` chips and replayed in order once it
@@ -86,7 +101,11 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 
 **Settings and trust (read-only)**
 
-The gear icon opens one dialog with two separate halves:
+The sidebar's bottom-left `Settings` row opens one dialog. *Model* comes first —
+the current model and thinking level, the defaults written in `settings.json`, the
+counts pi reports, and the pickers as its two footer buttons. Signing in and out and
+the `Ctrl+P` cycle set stay in pi's own store (`/login`, `/logout`, `/scoped-models`
+in the TUI). Then two separate halves:
 
 - *pi*: the resolved paths and raw contents of `<agentDir>/settings.json` and the
   project `.pi/settings.json` (documented keys first, unknown keys kept, values exactly

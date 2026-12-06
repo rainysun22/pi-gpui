@@ -17,24 +17,14 @@ use super::CmdInfo;
 /// be worse than a missing one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PromptAction {
-    /// Start a fresh session (`new_session`).
-    NewSession,
     /// Compact the context (`compact`, with the instructions dialog).
     Compact,
-    /// Pick a model from `get_available_models`.
-    PickModel,
-    /// Pick a thinking level from `get_available_thinking_levels`.
-    PickThinking,
     /// Rename the session (`set_session_name`).
     Rename,
-    /// Open the settings dialog (pi's files, trust, client preferences).
-    Settings,
     /// Open the session picker.
     Sessions,
     /// Open the session inspector tab.
     SessionInfo,
-    /// Open the entry-tree inspector tab.
-    Tree,
     /// Fork the session from an earlier user message.
     Fork,
     /// Clone the active branch into a new session.
@@ -103,19 +93,13 @@ impl PromptEntry {
 }
 
 /// The TUI's built-in commands, in the order `pi` lists them, minus the ones
-/// with no client-side counterpart (`/import`, `/share`, `/bug`, `/login`,
-/// `/logout`, `/scoped-models`, `/changelog`, `/hotkeys`, `/quit`).
+/// that belong to chrome rather than to the prompt (`/new`, `/model`,
+/// `/thinking`, `/settings`, `/tree`) and the ones with no client-side
+/// counterpart (`/login`, `/logout`, `/scoped-models`, `/import`, `/share`,
+/// `/bug`, `/changelog`, `/hotkeys`, `/reload`, `/trust`, `/quit`).
 pub(crate) fn builtins() -> Vec<PromptEntry> {
     use PromptAction::*;
     vec![
-        PromptEntry::built_in("new", "", "Start a fresh session", NewSession),
-        PromptEntry::built_in("model", "<provider/model>", "Select the model", PickModel),
-        PromptEntry::built_in(
-            "thinking",
-            "<level>",
-            "Set the thinking level",
-            PickThinking,
-        ),
         PromptEntry::built_in("compact", "[instructions]", "Compact the context", Compact),
         PromptEntry::built_in(
             "session",
@@ -124,7 +108,6 @@ pub(crate) fn builtins() -> Vec<PromptEntry> {
             SessionInfo,
         ),
         PromptEntry::built_in("resume", "", "Switch to another session", Sessions),
-        PromptEntry::built_in("tree", "", "Browse the entry tree", Tree),
         PromptEntry::built_in("name", "<name>", "Rename this session", Rename),
         PromptEntry::built_in("fork", "", "Fork from an earlier message", Fork),
         PromptEntry::built_in("clone", "", "Clone the active branch", Clone),
@@ -135,12 +118,6 @@ pub(crate) fn builtins() -> Vec<PromptEntry> {
             ExportHtml,
         ),
         PromptEntry::built_in("copy", "", "Copy the last reply", CopyLastReply),
-        PromptEntry::built_in(
-            "settings",
-            "",
-            "pi's files, trust and client preferences",
-            Settings,
-        ),
         PromptEntry::built_in("stats", "", "Tokens, cost and context", Stats),
         PromptEntry::built_in("cd", "<path>", "Run pi in another directory", Workdir),
         PromptEntry::built_in("sidebar", "", "Toggle the session sidebar", Sidebar),
@@ -248,14 +225,20 @@ mod tests {
     fn lists_the_tui_commands_the_client_can_stand_in_for() {
         let entries = builtins();
         let listed = names(&entries);
-        for name in ["new", "model", "thinking", "compact", "resume", "name"] {
+        for name in ["compact", "resume", "session", "name", "fork", "stats"] {
             assert!(listed.contains(&name), "missing {name} in {listed:?}");
         }
-        assert!(listed.contains(&"compact"));
         assert!(listed.contains(&"session"));
         // Commands the client cannot do are not offered at all.
         assert!(!listed.contains(&"login"));
         assert!(!listed.contains(&"share"));
+        // Chrome owns these now: they are buttons, not menu rows.
+        assert!(!listed.contains(&"new"));
+        assert!(!listed.contains(&"model"));
+        assert!(!listed.contains(&"thinking"));
+        assert!(!listed.contains(&"settings"));
+        // The entry tree is a dialog now, not a menu row.
+        assert!(!listed.contains(&"tree"));
         // Every built-in knows what to do when picked.
         assert!(entries.iter().all(|entry| entry.action.is_some()));
     }
@@ -324,12 +307,12 @@ mod tests {
     #[test]
     fn detail_joins_hint_and_description() {
         let entry = PromptEntry::built_in(
-            "thinking",
-            "<level>",
-            "Set the level",
-            PromptAction::PickThinking,
+            "compact",
+            "[instructions]",
+            "Compact the context",
+            PromptAction::Compact,
         );
-        assert_eq!(entry.detail(), "<level> — Set the level");
+        assert_eq!(entry.detail(), "[instructions] — Compact the context");
         let bare = PromptEntry::built_in("stop", "", "Abort", PromptAction::Stop);
         assert_eq!(bare.detail(), "Abort");
     }

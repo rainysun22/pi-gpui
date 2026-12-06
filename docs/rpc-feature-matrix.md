@@ -34,19 +34,19 @@
 | 会话 · 导入（保留 id 与 cwd） | ❌ | — | 仅交互式 `/import`（`pi/docs/sessions.md:31`）或 SDK | **不接**：`switch_session` 语义不同，自建导入会造出第二套会话管理 |
 | 会话 · JSONL 导出 | ❌ | 只接了 `export_html`（`src/app/dialogs.rs:676`、`:742`） | 仅交互式 `/export`（HTML 或 JSONL，`pi/docs/slash-commands.md:38`） | **不接**：自拼 JSONL 属重复实现 |
 | 会话 · HTML 导出 | ✅ | RPC `export_html`（`src/app/dialogs.rs:742`、`src/app/transport.rs:800`） | — | 已达标 |
-| 会话 · 树/条目浏览（只读） | ✅ | `get_tree` + `get_entries`（`src/app/transport.rs:463`、`:489`、`src/app/panes.rs:929`） | — | 已达标（只读） |
+| 会话 · 树/条目浏览（只读） | ✅ | `get_tree` + `get_entries`（`src/app/transport.rs:463`、`:489`）+ Tree 对话框（`src/app/dialogs.rs::open_tree_dialog`：泳道轨迹 / 分支 / 条目列表 / All·Turns·Tools 过滤） | — | 已达标（只读；入口在检查器标签右侧的 `Tree` 按钮，`/tree` 命令已移除） |
 | 会话 · 树跳转（回到更早条目继续/改写、触发分支摘要） | ❌ | 只有只读树，节点不可点 | Extensions API `ctx.navigateTree(targetId, {summarize,label})`（`pi/dist/core/extensions/types.d.ts:332`；已实测返回 `{cancelled:false}`） | **暂不接**：会改写会话结构，需先设计交互，且分支摘要无事件；等官方 RPC |
 | 状态 · 会话状态同步（模型/思考/流式/压缩/消息数/待发数） | ✅ | `get_state` 为唯一真值，控件不回写本地值（`src/app/transport.rs:149`、`:786`、`src/app/actions.rs:352`） | — | 已达标：这是“不自己实现”的正面例子 |
 | 状态 · 增量条目/会话信息/思考等级事件 | ✅ | `entry_appended`、`session_info_changed`、`thinking_level_changed`、`queue_update`（`src/app/transport.rs:167` 起分支） | — | 已达标 |
 | 扩展 · UI 子协议（select/confirm/input/editor、notify、setStatus、setWidget、setTitle、编辑器文本） | ✅ | `extension_ui_request` → 原生对话框/状态区，答复 `extension_ui_response`（`src/app/transport.rs:265`、`:977`、`:1047`、`:1122`） | — | 已达标 |
 | 扩展 · 错误可见性 | ✅ | `extension_error` 事件 + stderr 横幅（`src/app/transport.rs:167` 起分支、`src/app/transport.rs:291`） | — | 已达标 |
 | 扩展 · 自定义 header/footer/custom screen 组件 | ❌ | — | 无（组件模型绑定 TUI，`pi/docs/tui.md`） | **不接**：Extension UI 的对话框/通知已覆盖等价需求 |
-| 资源 · Skills / Commands 列表（名称·描述·来源·路径） | ✅ | `get_commands` 元数据；输入框上方的命令菜单（`src/model/prompt.rs`、`src/app/panes.rs::prompt_menu`）+ Settings 面板展示 | — | 已达标（正文不读，见下行） |
-| 交互 · 斜杠命令菜单（输入即筛，Enter 执行） | ✅ | 与 TUI 同位置的内联菜单：`model::query`/`model::filter`（`src/model/prompt.rs`）+ `panes::prompt_menu` + `actions::menu_default`/`accept_menu`/`run_prompt_entry`；内置命令映射客户端动作，pi 的命令仍以 `/<name>` 走 `prompt` | 官方 TUI 用 `pi-tui` 的斜杠补全（`pi/dist/modes/interactive/interactive-mode.js:2867`） | 已达标：菜单在聊天框上方，标题栏/侧栏不再有命令按钮 |
+| 资源 · Skills / Commands 列表（名称·描述·来源·路径） | ✅ | `get_commands` 元数据；输入框上方的命令菜单（`src/model/prompt.rs`、`src/app/panes.rs::prompt_menu`）+ Settings 的 Skills 区 | — | 已达标（正文不读，见下行） |
+| 交互 · 斜杠命令菜单（输入即筛，Enter 执行） | ✅ | 与 TUI 同位置的内联菜单：`model::query`/`model::filter`（`src/model/prompt.rs`）+ `panes::prompt_menu` + `actions::menu_default`/`accept_menu`/`run_prompt_entry`；内置命令映射客户端动作，pi 的命令仍以 `/<name>` 走 `prompt` | 官方 TUI 用 `pi-tui` 的斜杠补全（`pi/dist/modes/interactive/interactive-mode.js:2867`） | 已达标：菜单只列作用于对话的命令；`/new` 在侧栏 `+`、`/settings` 在侧栏左下、`/model` `/thinking` `/login` `/logout` `/scoped-models` 合并进 Settings 的 MODEL 区 |
 | 交互 · 输入框建议/菜单状态 | ✅ | 同一菜单兼作建议行：空提示给用法提示、`/` 给命令、`@` 给文件（`src/app/panes.rs::prompt_menu`），不发 RPC | — | 已达标（纯本地 UI） |
 | 交互 · `@` 文件提及（路径提示） | ✅ | `crate::file_index`（`src/file_index.rs`）只读列目录，同一内联菜单写回 `@path` 纯文本（pi 不解析，模型自行 `read`） | 官方 TUI 同样只插入 `@path` 文本（`pi-tui/dist/autocomplete.js:312`、`:366`）；`pi/docs/rpc.md:20` 只禁止 CLI 式 `@file` 参数，`prompt` 文本不受影响 | 已达标：客户端只提示路径，不读文件内容 |
 | 资源 · 技能/命令正文查看 | ❌ | — | 无 RPC，且不提供资源正文读取入口（`pi/docs/rpc-commands.md:788` 只给 `path`） | **暂不支持**：不自读文件，等官方 `read_resource` 类接口 |
-| 设置 · pi 配置只读展示（global + project，原始值） | ✅ | `src/pi_files.rs::load` 读 `<agentDir>/settings.json` 与 `<cwd>/.pi/settings.json`：`SettingsFile::rows` 文档键优先、未知键保留、值原样 JSON；设置对话框 `PI SETTINGS · GLOBAL` / `PI SETTINGS · PROJECT` 两区并列展示（`src/app/dialogs.rs::open_settings_dialog`）；不合并、不写回，项目区在未信任时标注「pi 仅在信任时应用」 | 无 RPC；官方无读取入口 | 已达标：展示来源与原文，不伪装运行时生效值 |
+| 设置 · pi 配置只读展示（global + project，原始值） | ✅ | `src/pi_files.rs::load` 读 `<agentDir>/settings.json` 与 `<cwd>/.pi/settings.json`：`SettingsFile::rows` 文档键优先、未知键保留、值原样 JSON；设置对话框 `PI SETTINGS · GLOBAL` / `PI SETTINGS · PROJECT` 两区并列展示（`src/app/dialogs.rs::open_settings_dialog`，入口在侧栏左下）；不合并、不写回，项目区在未信任时标注「pi 仅在信任时应用」 | 无 RPC；官方无读取入口 | 已达标：展示来源与原文，不伪装运行时生效值 |
 | 设置 · 自定义 provider（`models.json` 只读） | ✅ | `src/pi_files.rs::Provider` 只取 `providers.<name>.baseUrl` / `api` / `models[].id`（排序），`apiKey` 从不读取；对话框 `MODELS.JSON (READ-ONLY)` 区 | 无 RPC | 已达标：不读密钥 |
 | 设置 · 编辑
 | 信任 · 项目信任判定（三态） | ✅ | `src/pi_files.rs::trust_in` 只读 `<agentDir>/trust.json`：逐级向上找最近条目，`true`/`false`/`null`/缺记录/坏文件分别映射为 trusted / not trusted / unknown（含原因）；对话框 `PROJECT TRUST (READ-ONLY)` 展示判定、store 路径、受影响资源（`resources()`），并说明 `--approve` 只是本次启动 | 无 RPC；官方信任库见 `pi/dist/core/trust-manager.js` | 已达标：不写、不批准、不把未知当已信任 |

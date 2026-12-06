@@ -74,8 +74,6 @@ impl PiApp {
                 });
             }
             UiAction::PickWorkdir => self.open_workdir_dialog(window, cx),
-            UiAction::PickModel => self.open_model_dialog(window, cx),
-            UiAction::PickThinking => self.open_thinking_dialog(window, cx),
             UiAction::Compact => self.open_compact_dialog(window, cx),
             UiAction::Bash => self.open_bash_dialog(window, cx),
             UiAction::AttachImage => self.open_attach_dialog(window, cx),
@@ -118,7 +116,7 @@ impl PiApp {
             UiAction::ToggleSidebar => self.show_sidebar = !self.show_sidebar,
             UiAction::ToggleInspector => self.show_inspector = !self.show_inspector,
             UiAction::TabSession => self.inspector_tab = InspectorTab::Session,
-            UiAction::TabTree => self.inspector_tab = InspectorTab::Tree,
+            UiAction::TabTree => self.open_tree_dialog(window, cx),
             UiAction::TabBash => self.inspector_tab = InspectorTab::Bash,
         }
         cx.notify();
@@ -573,12 +571,8 @@ impl PiApp {
         };
         use model::PromptAction as Action;
         match action {
-            Action::NewSession => self.action(UiAction::NewSession, window, cx),
             Action::Compact => self.action(UiAction::Compact, window, cx),
-            Action::PickModel => self.action(UiAction::PickModel, window, cx),
-            Action::PickThinking => self.action(UiAction::PickThinking, window, cx),
             Action::Rename => self.action(UiAction::Rename, window, cx),
-            Action::Settings => self.action(UiAction::Settings, window, cx),
             Action::Sessions => {
                 self.show_sidebar = true;
                 cx.notify();
@@ -586,11 +580,6 @@ impl PiApp {
             Action::SessionInfo => {
                 self.show_inspector = true;
                 self.inspector_tab = InspectorTab::Session;
-                cx.notify();
-            }
-            Action::Tree => {
-                self.show_inspector = true;
-                self.inspector_tab = InspectorTab::Tree;
                 cx.notify();
             }
             Action::Fork => self.action(UiAction::Fork, window, cx),

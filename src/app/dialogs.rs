@@ -146,10 +146,142 @@ impl PiApp {
         let sessions = self.sessions.len();
         let skipped = self.index_diagnostics.len();
         let files = self.index_files;
+        let model_count = self.models.len();
+        let thinking_count = self.thinking_levels.len();
+        let steering_pending = self.steering_request.pending();
+        let follow_up_pending = self.follow_up_request.pending();
+        let setting = |key: &str| -> Option<String> {
+            let value = config.as_ref()?.global.as_ref()?.value()?.get(key)?;
+            Some(match value {
+                serde_json::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            })
+        };
+        let default_model = setting("defaultModel")
+            .map(|model| match setting("defaultProvider") {
+                Some(provider) => format!("{model} · {provider}"),
+                None => model,
+            })
+            .unwrap_or_else(|| "not set in settings.json".to_string());
+        let default_thinking = setting("defaultThinkingLevel")
+            .unwrap_or_else(|| "not set in settings.json".to_string());
         let me = self.me.clone();
         window.open_dialog(cx, move |dialog, _, cx| {
             let theme = cx.theme().clone();
             let mut rows = v_flex().gap_1();
+
+            // --------------------------------------------------- model
+            // `/model`, `/thinking`, `/login`, `/logout` and `/scoped-models`
+            // all describe one thing — which model pi runs and with what
+            // credentials — so they live together, here.
+            rows = rows.child(section(&theme, "MODEL"));
+            let in_use = status
+                .model
+                .as_ref()
+                .map(|info| {
+                    if info.provider.is_empty() {
+                        info.name.clone()
+                    } else {
+                        format!("{} · {}", info.name, info.provider)
+                    }
+                })
+                .unwrap_or_else(|| "pi has not reported a model".to_string());
+            rows = rows
+                .child(field_row(&theme, "In use", in_use))
+                .child(field_row(
+                    &theme,
+                    "Thinking",
+                    if status.thinking_level.is_empty() {
+                        "default".to_string()
+                    } else {
+                        status.thinking_level.clone()
+                    },
+                ))
+                .child(field_row(&theme, "Default model", default_model.clone()))
+                .child(field_row(&theme, "Default thinking", default_thinking.clone()))
+                .child(field_row(
+                    &theme,
+                    "Available",
+                    format!("{model_count} model(s) · {thinking_count} thinking level(s)"),
+                ))
+                .child(note(
+                    &theme,
+                    "Signing in, signing out and the Ctrl+P cycle set live in pi's own store: use /login, /logout and /scoped-models in pi's TUI. This client only switches the model and the level, over the RPC.",
+                ));
+
+            // ------------------------------------------------ behaviour
+            rows = rows.child(section(&theme, "BEHAVIOUR (SENT TO PI)"));
+            rows = rows
+                .child(
+                    Switch::new("settings-auto-compaction")
+                        .checked(status.auto_compaction)
+                        .label(format!(
+                            "Auto-compaction · {}",
+                            if status.auto_compaction { "on" } else { "off" }
+                        ))
+                        .on_change(|checked, _, cx| {
+                            rpc::client(cx).request(
+                                "set_auto_compaction",
+                                json!({ "enabled": *checked }),
+                            );
+                        }),
+                )
+                .child(
+                    Switch::new("settings-auto-retry")
+                        .checked(status.auto_retry)
+                        .label(format!(
+                            "Auto-retry · {}",
+                            if status.auto_retry { "on" } else { "off" }
+                        ))
+                        .on_change(|checked, _, cx| {
+                            rpc::client(cx).request(
+                                "set_auto_retry",
+                                json!({ "enabled": *checked }),
+                            );
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .pt_1()
+                        .child(
+                            Button::new("settings-steering")
+                                .small()
+                                .outline()
+                                .loading(steering_pending)
+                                .label(format!(
+                                    "Steer: {}",
+                                    dash(&status.steering_mode)
+                                ))
+                                .on_click({
+                                    let me = me.clone();
+                                    move |_, _, cx| {
+                                        let _ = me.update(cx, |app, cx| {
+                                            app.toggle_steering_mode(cx)
+                                        });
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new("settings-follow-up")
+                                .small()
+                                .outline()
+                                .loading(follow_up_pending)
+                                .label(format!(
+                                    "Queue: {}",
+                                    dash(&status.follow_up_mode)
+                                ))
+                                .on_click({
+                                    let me = me.clone();
+                                    move |_, _, cx| {
+                                        let _ = me.update(cx, |app, cx| {
+                                            app.toggle_follow_up_mode(cx)
+                                        });
+                                    }
+                                }),
+                        ),
+                );
+
             rows = rows.child(section(&theme, "THIS CLIENT"));
             rows = rows
                 .child(field_row(&theme, "Launch cwd", cwd.clone()))
@@ -479,37 +611,83 @@ impl PiApp {
                 .footer(
                     DialogFooter::new()
                         .gap_2()
+                        .justify_between()
                         .child(
-                            Button::new("settings-reload")
-                                .small()
-                                .outline()
-                                .icon(IconName::RefreshCw)
-                                .label("Reload files")
-                                .on_click({
-                                    let me = me.clone();
-                                    move |_, window, cx| {
-                                        window.close_dialog(cx);
-                                        let _ = me.update(cx, |app, cx| {
-                                            app.load_facts(cx);
-                                            app.open_settings_dialog(window, cx);
-                                        });
-                                    }
-                                }),
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("settings-model")
+                                        .small()
+                                        .outline()
+                                        .icon(IconName::Bot)
+                                        .label("Model…")
+                                        .on_click({
+                                            let me = me.clone();
+                                            move |_, window, cx| {
+                                                window.close_dialog(cx);
+                                                let _ = me.update(cx, |app, cx| {
+                                                    app.open_model_dialog(window, cx)
+                                                });
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new("settings-thinking")
+                                        .small()
+                                        .outline()
+                                        .icon(IconName::Brain)
+                                        .label("Thinking…")
+                                        .on_click({
+                                            let me = me.clone();
+                                            move |_, window, cx| {
+                                                window.close_dialog(cx);
+                                                let _ = me.update(cx, |app, cx| {
+                                                    app.open_thinking_dialog(window, cx)
+                                                });
+                                            }
+                                        }),
+                                ),
                         )
                         .child(
-                            Button::new("settings-reconnect")
-                                .small()
-                                .outline()
-                                .icon(IconName::RefreshCw)
-                                .label("Reconnect")
-                                .on_click({
-                                    let me = me.clone();
-                                    move |_, window, cx| {
-                                        let _ = me.update(cx, |app, cx| app.reconnect(window, cx));
-                                    }
-                                }),
-                        )
-                        .child(DialogClose::new().child(Button::new("settings-close").label("Close"))),
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("settings-reload")
+                                        .small()
+                                        .outline()
+                                        .icon(IconName::RefreshCw)
+                                        .label("Reload files")
+                                        .on_click({
+                                            let me = me.clone();
+                                            move |_, window, cx| {
+                                                window.close_dialog(cx);
+                                                let _ = me.update(cx, |app, cx| {
+                                                    app.load_facts(cx);
+                                                    app.open_settings_dialog(window, cx);
+                                                });
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new("settings-reconnect")
+                                        .small()
+                                        .outline()
+                                        .icon(IconName::RefreshCw)
+                                        .label("Reconnect")
+                                        .on_click({
+                                            let me = me.clone();
+                                            move |_, window, cx| {
+                                                let _ = me
+                                                    .update(cx, |app, cx| app.reconnect(window, cx));
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    DialogClose::new().child(
+                                        Button::new("settings-close").label("Close"),
+                                    ),
+                                ),
+                        ),
                 )
         });
     }
@@ -1109,6 +1287,360 @@ impl PiApp {
                     .overflow_y_scroll()
                     .child(body),
             )
+        });
+    }
+
+    /// The session log as a trajectory: a lane strip of what happened, the
+    /// branch structure pi reports, and every entry in session order.
+    ///
+    /// The dialog reads the app every time it renders, so switching the view or
+    /// typing in the filter updates it without being reopened.
+    pub(super) fn open_tree_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = self.me.clone();
+        let filter = self.tree_filter.clone();
+        filter.update(cx, |state, cx| state.set_value("", window, cx));
+
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let theme = cx.theme().clone();
+            let Some(app) = me.upgrade() else {
+                return dialog.title("Tree").w(px(940.));
+            };
+            let (view, entries, tree, query) = {
+                let state = app.read(cx);
+                (
+                    state.tree_view,
+                    state.entries.clone(),
+                    state.tree.clone(),
+                    state.tree_filter.read(cx).value().to_lowercase(),
+                )
+            };
+
+            let lane_color = |lane: model::Lane| match lane {
+                model::Lane::Input => theme.accent,
+                model::Lane::Model => theme.success,
+                model::Lane::Tool => theme.warning,
+                model::Lane::Other => theme.muted_foreground,
+            };
+
+            let views = h_flex().gap_1().children(TreeView::ALL.iter().map(|candidate| {
+                let picked = *candidate;
+                let me = me.clone();
+                Button::new(format!("tree-view-{}", picked.label()))
+                    .xsmall()
+                    .ghost()
+                    .selected(picked == view)
+                    .label(picked.label())
+                    .on_click(move |_: &ClickEvent, _, cx: &mut App| {
+                        let _ = me.update(cx, |app, cx| {
+                            app.tree_view = picked;
+                            cx.notify();
+                        });
+                    })
+            }));
+
+            let first_clock = entries
+                .iter()
+                .find(|entry| !entry.clock.is_empty())
+                .map(|entry| entry.clock.clone())
+                .unwrap_or_default();
+            let last_clock = entries
+                .iter()
+                .rev()
+                .find(|entry| !entry.clock.is_empty())
+                .map(|entry| entry.clock.clone())
+                .unwrap_or_default();
+
+            // The track places every entry at its own timestamp, so a pause
+            // shows up as a gap instead of being flattened into a list of
+            // evenly spaced ticks.
+            const BAND: f32 = 640.0;
+            let (first, last) = entries
+                .iter()
+                .filter(|entry| entry.stamp_ms > 0.0)
+                .fold((f64::MAX, f64::MIN), |(low, high), entry| {
+                    (low.min(entry.stamp_ms), high.max(entry.stamp_ms))
+                });
+            let mut track: Vec<Div> = Vec::new();
+            for lane in [
+                model::Lane::Input,
+                model::Lane::Model,
+                model::Lane::Tool,
+                model::Lane::Other,
+            ] {
+                let mut blocks: Vec<Div> = Vec::new();
+                let mut count = 0usize;
+                for entry in entries.iter().filter(|entry| entry.lane() == lane) {
+                    if blocks.len() == 400 {
+                        break;
+                    }
+                    count += 1;
+                    let left = model::track_left(entry.stamp_ms, first, last, BAND);
+                    blocks.push(
+                        div()
+                            .absolute()
+                            .left(px(left))
+                            .top(px(4.))
+                            .w(px(3.))
+                            .h(px(12.))
+                            .rounded(px(1.))
+                            .bg(lane_color(lane)),
+                    );
+                }
+                let total = entries.iter().filter(|entry| entry.lane() == lane).count();
+                track.push(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(52.))
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(lane.label()),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .w(px(BAND))
+                                .h(px(20.))
+                                .children(blocks),
+                        )
+                        .child(
+                            div()
+                                .w(px(64.))
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(if total > count {
+                                    format!("{count}+ / {total}")
+                                } else {
+                                    format!("{total} {}", if total == 1 { "entry" } else { "entries" })
+                                }),
+                        ),
+                );
+            }
+
+            let ticks = h_flex()
+                .gap_2()
+                .items_center()
+                .child(div().w(px(52.)).flex_shrink_0())
+                .child(
+                    h_flex()
+                        .w(px(BAND))
+                        .justify_between()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(first_clock.clone())
+                        .child(if entries.is_empty() {
+                            String::new()
+                        } else {
+                            last_clock.clone()
+                        }),
+                );
+            let rows: Vec<model::EntryRow> = entries
+                .iter()
+                .filter(|row| view.wants(row))
+                .filter(|row| query.is_empty() || row.haystack().contains(&query))
+                .cloned()
+                .collect();
+
+            let mut list: Vec<Div> = Vec::new();
+            for entry in &rows {
+                let lane = lane_color(entry.lane());
+                list.push(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .py_0p5()
+                        .text_xs()
+                        .child(
+                            div()
+                                .w(px(58.))
+                                .flex_shrink_0()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_color(theme.muted_foreground)
+                                .child(if entry.clock.is_empty() {
+                                    "--:--:--".to_string()
+                                } else {
+                                    entry.clock.clone()
+                                }),
+                        )
+                        .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(lane))
+                        .child(
+                            div()
+                                .w(px(96.))
+                                .flex_shrink_0()
+                                .truncate()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_color(if entry.lane() == model::Lane::Tool {
+                                    theme.warning
+                                } else {
+                                    theme.foreground
+                                })
+                                .child(if entry.tool.is_empty() {
+                                    entry.kind.clone()
+                                } else {
+                                    entry.tool.clone()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.foreground)
+                                .child(truncate(&entry.preview, 130)),
+                        ),
+                );
+            }
+            if list.is_empty() {
+                list.push(
+                    div()
+                        .p_2()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(if entries.is_empty() {
+                            "pi has not reported any session entries yet."
+                        } else {
+                            "No entries match this view and filter."
+                        }),
+                );
+            }
+
+            let mut branches: Vec<Div> = Vec::new();
+            for entry in &tree {
+                branches.push(
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .py_0p5()
+                        .pl(px(8.0 * entry.depth as f32))
+                        .text_xs()
+                        .child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child(entry_icon(&entry.kind)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(if entry.depth == 0 {
+                                    theme.foreground
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(truncate(&entry.label, 42)),
+                        )
+                        .when(entry.depth == 0, |this| {
+                            this.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.muted_foreground)
+                                    .child(truncate(&entry.id, 8)),
+                            )
+                        }),
+                );
+            }
+            if branches.is_empty() {
+                branches.push(
+                    div()
+                        .p_2()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("pi has not reported a branch yet."),
+                );
+            }
+
+            let summary = format!(
+                "{} of {} entries · {} in the branch",
+                rows.len(),
+                entries.len(),
+                tree.len()
+            );
+
+            dialog
+                .title("Tree")
+                .w(px(940.))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .justify_between()
+                        .child(views)
+                        .child(div().w(px(260.)).child(Input::new(&filter))),
+                )
+                .child(
+                    div()
+                        .p_2()
+                        .rounded(theme.radius)
+                        .bg(theme.muted)
+                        .child(v_flex().gap_1().child(v_flex().gap_0().children(track)).child(ticks)),
+                )
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_start()
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .w(px(250.))
+                                .flex_shrink_0()
+                                .child(section(&theme, "BRANCH"))
+                                .child(
+                                    div()
+                                        .id("tree-branches")
+                                        .h(px(360.))
+                                        .overflow_y_scroll()
+                                        .child(v_flex().gap_0().children(branches)),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .flex_1()
+                                .min_w_0()
+                                .child(section(&theme, "ENTRIES"))
+                                .child(
+                                    div()
+                                        .id("tree-entries")
+                                        .h(px(360.))
+                                        .overflow_y_scroll()
+                                        .child(v_flex().gap_0().children(list)),
+                                ),
+                        ),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(summary),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(Button::new("tree-load-entries").ghost().xsmall().label("Load entries").on_click({
+                                    let me = me.clone();
+                                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                        let _ = me.update(cx, |app, cx| {
+                                            app.action(UiAction::LoadEntries, window, cx)
+                                        });
+                                    }
+                                }))
+                                .child(
+                                    DialogClose::new()
+                                        .child(Button::new("tree-close").label("Close")),
+                                ),
+                        ),
+                )
         });
     }
 }
