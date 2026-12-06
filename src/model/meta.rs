@@ -398,3 +398,175 @@ pub(crate) fn extension_cancel_payload(request_id: &str) -> Value {
         "cancelled": true,
     })
 }
+
+// ---------------------------------------------------------------- suggestions
+
+/// What a suggestion asks the client to do. Every arm maps onto an RPC
+/// command, an existing dialog or a view switch — nothing here invents work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SuggestAction {
+    Compact,
+    AutoCompaction,
+    AutoRetry,
+    Stop,
+    ClearQueue,
+    PickModel,
+    NewSession,
+    Stats,
+    Sessions,
+    Tree,
+    Trust,
+}
+
+/// How a suggestion should read in the row: a plain action, something about
+/// the context window, something about sessions, or something pi could not
+/// confirm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SuggestKind {
+    Action,
+    Context,
+    Session,
+    Caution,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SuggestItem {
+    pub label: String,
+    pub tooltip: String,
+    pub kind: SuggestKind,
+    pub action: SuggestAction,
+}
+
+impl SuggestItem {
+    fn new(label: &str, tooltip: &str, kind: SuggestKind, action: SuggestAction) -> Self {
+        Self {
+            label: label.to_string(),
+            tooltip: tooltip.to_string(),
+            kind,
+            action,
+        }
+    }
+}
+
+/// At most this many chips: pi's TUI keeps its hint line to one row.
+pub(crate) const SUGGEST_LIMIT: usize = 4;
+
+/// What the composer can offer next, derived only from what pi reported.
+///
+/// `models` is how many models pi advertised, `trusted` is `Some(true|false)`
+/// only when a trust record was actually found, and `sessions` is how many
+/// session files the read-only indexer saw. Anything unknown stays unknown: a
+/// missing trust record never turns into a "trusted" chip.
+pub(crate) fn suggestions(
+    status: &Status,
+    stats: &Stats,
+    models: usize,
+    trusted: Option<bool>,
+    sessions: usize,
+) -> Vec<SuggestItem> {
+    let mut items: Vec<SuggestItem> = Vec::new();
+
+    if status.streaming {
+        items.push(SuggestItem::new(
+            "Stop pi",
+            "Abort the run that is streaming now",
+            SuggestKind::Action,
+            SuggestAction::Stop,
+        ));
+        if status.pending > 0 {
+            items.push(SuggestItem::new(
+                "Clear the queue",
+                "Drop the messages pi has queued",
+                SuggestKind::Action,
+                SuggestAction::ClearQueue,
+            ));
+        }
+    }
+
+    if !status.compacting
+        && let Some(percent) = stats.context_percent.filter(|percent| *percent >= 60.0)
+    {
+        items.push(SuggestItem::new(
+            &format!("Compact context ({percent:.0}%)"),
+            "Ask pi to summarize the context before it overflows",
+            SuggestKind::Context,
+            SuggestAction::Compact,
+        ));
+    }
+
+    if status.model.is_none() && models > 0 {
+        items.push(SuggestItem::new(
+            "Pick a model",
+            "pi has not reported a model yet",
+            SuggestKind::Action,
+            SuggestAction::PickModel,
+        ));
+    }
+
+    // Only a record that exists can be shown as a decision.
+    match trusted {
+        Some(false) => items.push(SuggestItem::new(
+            "Trust this project",
+            "pi is ignoring .pi/ files and project skills until the project is trusted",
+            SuggestKind::Caution,
+            SuggestAction::Trust,
+        )),
+        Some(true) => {}
+        None => {}
+    }
+
+    if !status.streaming && !status.auto_compaction {
+        items.push(SuggestItem::new(
+            "Turn on auto-compaction",
+            "Let pi compact before the context overflows",
+            SuggestKind::Action,
+            SuggestAction::AutoCompaction,
+        ));
+    }
+
+    if !status.streaming && !status.auto_retry {
+        items.push(SuggestItem::new(
+            "Turn on auto-retry",
+            "Let pi retry rate limits and overloads",
+            SuggestKind::Action,
+            SuggestAction::AutoRetry,
+        ));
+    }
+
+    if status.session_file.is_empty() && !status.streaming {
+        items.push(SuggestItem::new(
+            "Start a session",
+            "pi has no session file yet",
+            SuggestKind::Session,
+            SuggestAction::NewSession,
+        ));
+    }
+
+    if sessions > 0 && !status.streaming {
+        items.push(SuggestItem::new(
+            &format!("Open a session ({sessions})"),
+            "Switch to one of the sessions pi has on disk",
+            SuggestKind::Session,
+            SuggestAction::Sessions,
+        ));
+    }
+
+    if !status.streaming {
+        items.push(SuggestItem::new(
+            "Session stats",
+            "Tokens, cost and context for this session",
+            SuggestKind::Session,
+            SuggestAction::Stats,
+        ));
+    }
+
+    items.push(SuggestItem::new(
+        "Open the tree",
+        "Branches and entries of this session",
+        SuggestKind::Session,
+        SuggestAction::Tree,
+    ));
+
+    items.truncate(SUGGEST_LIMIT);
+    items
+}

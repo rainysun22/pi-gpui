@@ -910,4 +910,83 @@ mod system_message_tests {
         other.load(&reloaded);
         assert_eq!(other.messages.len(), conv.messages.len());
     }
+
+    // ------------------------------------------------------ suggestions
+
+    #[test]
+    fn suggestions_follow_pi_state_and_offer_the_stop_first() {
+        let status = Status {
+            streaming: true,
+            auto_compaction: true,
+            auto_retry: true,
+            ..Status::default()
+        };
+        let items = suggestions(&status, &Stats::default(), 3, Some(true), 2);
+        assert_eq!(items[0].action, SuggestAction::Stop);
+        assert!(
+            !items
+                .iter()
+                .any(|item| item.action == SuggestAction::AutoCompaction),
+            "a switch pi already turned on must not be offered"
+        );
+    }
+
+    #[test]
+    fn suggestions_only_compact_when_the_context_is_large() {
+        let status = Status::default();
+        let mut stats = Stats {
+            context_percent: Some(42.0),
+            ..Stats::default()
+        };
+        let small = suggestions(&status, &stats, 3, None, 0);
+        assert!(
+            !small
+                .iter()
+                .any(|item| item.action == SuggestAction::Compact)
+        );
+
+        stats.context_percent = Some(78.0);
+        let large = suggestions(&status, &stats, 3, None, 0);
+        assert!(
+            large
+                .iter()
+                .any(|item| item.action == SuggestAction::Compact)
+        );
+    }
+
+    #[test]
+    fn suggestions_never_turn_an_unknown_trust_record_into_a_decision() {
+        let status = Status::default();
+        let stats = Stats::default();
+        let unknown = suggestions(&status, &stats, 3, None, 0);
+        assert!(
+            !unknown
+                .iter()
+                .any(|item| item.action == SuggestAction::Trust),
+            "no trust record means no chip, not a trusted one"
+        );
+        let untrusted = suggestions(&status, &stats, 3, Some(false), 0);
+        assert!(
+            untrusted
+                .iter()
+                .any(|item| item.action == SuggestAction::Trust)
+        );
+        let trusted = suggestions(&status, &stats, 3, Some(true), 0);
+        assert!(
+            !trusted
+                .iter()
+                .any(|item| item.action == SuggestAction::Trust)
+        );
+    }
+
+    #[test]
+    fn suggestions_keep_the_row_short() {
+        let status = Status::default();
+        let stats = Stats {
+            context_percent: Some(90.0),
+            ..Stats::default()
+        };
+        let items = suggestions(&status, &stats, 4, Some(false), 9);
+        assert!(items.len() <= SUGGEST_LIMIT, "row length {}", items.len());
+    }
 }

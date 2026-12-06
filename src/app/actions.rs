@@ -596,6 +596,161 @@ impl PiApp {
         }
     }
 
+    // ------------------------------------------------------ suggestions
+
+    /// Chips for the empty prompt, all derived from what pi reported: no chip
+    /// appears unless a real RPC value, session file or trust record backs it.
+    pub(super) fn suggest_items(&self, _cx: &App) -> Vec<model::SuggestItem> {
+        let trusted = self
+            .pi_config
+            .as_ref()
+            .and_then(|config| config.trust.as_ref())
+            .and_then(|trust| trust.trusted());
+        model::suggestions(
+            &self.status,
+            &self.stats,
+            self.models.len(),
+            trusted,
+            self.sessions.len(),
+        )
+    }
+
+    pub(super) fn run_suggestion(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self.suggest_items(cx).into_iter().nth(index) else {
+            return;
+        };
+        use model::SuggestAction as Action;
+        match item.action {
+            Action::Compact => self.action(UiAction::Compact, window, cx),
+            Action::Stop => self.action(UiAction::Stop, window, cx),
+            Action::ClearQueue => self.action(UiAction::ClearQueue, window, cx),
+            Action::NewSession => self.action(UiAction::NewSession, window, cx),
+            Action::Stats => self.action(UiAction::Stats, window, cx),
+            Action::PickModel => self.open_model_dialog(window, cx),
+            Action::AutoCompaction => {
+                let next = !self.status.auto_compaction;
+                if !self.require_connection(cx) {
+                    return;
+                }
+                self.session_request("set_auto_compaction", json!({ "enabled": next }), cx);
+                self.say(format!(
+                    "Asking pi to turn auto-compaction {}…",
+                    if next { "on" } else { "off" }
+                ));
+            }
+            Action::AutoRetry => {
+                let next = !self.status.auto_retry;
+                if !self.require_connection(cx) {
+                    return;
+                }
+                self.session_request("set_auto_retry", json!({ "enabled": next }), cx);
+                self.say(format!(
+                    "Asking pi to turn auto-retry {}…",
+                    if next { "on" } else { "off" }
+                ));
+            }
+            Action::Sessions => self.open_recent_sessions(window, cx),
+            Action::Tree => {
+                self.view = View::Trajectory;
+                cx.notify();
+            }
+            Action::Trust => {
+                // pi's trust decision belongs to pi: the client only points at
+                // the command that records it.
+                self.warn_banner(
+                    "pi is ignoring this project's .pi/ files and project skills. Run /trust inside pi's own TUI to record a decision; this client does not write trust.json.",
+                );
+            }
+        }
+    }
+
+    /// Recent sessions from the read-only index, newest first.
+    pub(super) fn open_recent_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut rows: Vec<(String, String, String)> = Vec::new();
+        for session in self.sessions.iter().take(12) {
+            rows.push((
+                super::util::truncate(&session.label(), 64),
+                format!(
+                    "{} · {} msg · {}",
+                    crate::session_index::ago(session.modified, crate::session_index::now_ms()),
+                    session.messages,
+                    super::util::truncate(&session.project(), 24)
+                ),
+                session.path.display().to_string(),
+            ));
+        }
+        let me = self.me.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let theme = cx.theme().clone();
+            let body: AnyElement = if rows.is_empty() {
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("No session files in pi's store yet.")
+                    .into_any_element()
+            } else {
+                v_flex()
+                    .children(
+                        rows.iter()
+                            .enumerate()
+                            .map(|(index, (label, caption, path))| {
+                                let label = label.clone();
+                                let caption = caption.clone();
+                                let path = path.clone();
+                                let me = me.clone();
+                                let hover_bg = theme.muted.opacity(0.7);
+                                v_flex()
+                                    .id(ElementId::Name(format!("recent-session-{index}").into()))
+                                    .w_full()
+                                    .gap_0p5()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(move |this| this.bg(hover_bg))
+                                    .child(div().text_sm().child(label))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(caption),
+                                    )
+                                    .on_click(move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        let path = path.clone();
+                                        let _ = me.update(cx, |app, cx| {
+                                            if let Some(session) = app
+                                                .sessions
+                                                .iter()
+                                                .find(|s| s.path.display().to_string() == path)
+                                            {
+                                                let session = session.clone();
+                                                app.open_session(session, cx);
+                                            }
+                                        });
+                                    })
+                                    .into_any_element()
+                            }),
+                    )
+                    .into_any_element()
+            };
+            dialog
+                .title("Recent sessions")
+                .w(px(560.))
+                .child(body)
+                .footer(
+                    DialogFooter::new().gap_2().child(
+                        DialogClose::new().child(Button::new("recent-close").label("Close")),
+                    ),
+                )
+        });
+    }
+
     // ------------------------------------------------------- pi's files
 
     /// Scan pi's session store, settings and trust store off the UI thread.
