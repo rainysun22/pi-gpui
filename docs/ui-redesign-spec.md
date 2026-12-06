@@ -324,6 +324,8 @@ Harness 的界面特征是「把 agent 的运行状态变成仪表盘」。这�
 
 ### 4.5 检查器（300/280）
 
+> 2026-12-06 更新：本规格的 Tree 面板已落到主界面顶部的「对话 / 轨迹」两个 Tab（`src/app/panes.rs::view_tabs` / `::trajectory`），检查器只保留 Session / Bash。下文中把 Tree 当作第三段标签的描述按此理解。
+
 三段标签（Session / Tree / Bash）用 `Tab` 语义：文字 12，选中 `foreground` + 2px `accent` 下划线；未选中 `muted`；下划线横贯区宽（1px `border`）。
 
 **Session 面板**

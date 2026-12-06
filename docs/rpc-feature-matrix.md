@@ -34,7 +34,7 @@
 | 会话 · 导入（保留 id 与 cwd） | ❌ | — | 仅交互式 `/import`（`pi/docs/sessions.md:31`）或 SDK | **不接**：`switch_session` 语义不同，自建导入会造出第二套会话管理 |
 | 会话 · JSONL 导出 | ❌ | 只接了 `export_html`（`src/app/dialogs.rs:676`、`:742`） | 仅交互式 `/export`（HTML 或 JSONL，`pi/docs/slash-commands.md:38`） | **不接**：自拼 JSONL 属重复实现 |
 | 会话 · HTML 导出 | ✅ | RPC `export_html`（`src/app/dialogs.rs:742`、`src/app/transport.rs:800`） | — | 已达标 |
-| 会话 · 树/条目浏览（只读） | ✅ | `get_tree` + `get_entries`（`src/app/transport.rs:463`、`:489`）+ Tree 对话框（`src/app/dialogs.rs::open_tree_dialog`：泳道轨迹 / 分支 / 条目列表 / All·Turns·Tools 过滤） | — | 已达标（只读；入口在检查器标签右侧的 `Tree` 按钮，`/tree` 命令已移除） |
+| 会话 · 树/条目浏览（只读） | ✅ | `get_tree` + `get_entries`（`src/app/transport.rs:463`、`:489`，`entry_appended` 实时追加）→ 主界面顶部 `对话 / 轨迹` 两个 Tab（`src/app/panes.rs::view_tabs`、`::trajectory`：时间桶泳道 / 分支 / 条目列表 / All·Turns·Tools 过滤） | — | 已达标（只读；`/tree` 命令与旧 Tree 对话框都已移除，轨迹是同一会话的另一个视图） |
 | 会话 · 树跳转（回到更早条目继续/改写、触发分支摘要） | ❌ | 只有只读树，节点不可点 | Extensions API `ctx.navigateTree(targetId, {summarize,label})`（`pi/dist/core/extensions/types.d.ts:332`；已实测返回 `{cancelled:false}`） | **暂不接**：会改写会话结构，需先设计交互，且分支摘要无事件；等官方 RPC |
 | 状态 · 会话状态同步（模型/思考/流式/压缩/消息数/待发数） | ✅ | `get_state` 为唯一真值，控件不回写本地值（`src/app/transport.rs:149`、`:786`、`src/app/actions.rs:352`） | — | 已达标：这是“不自己实现”的正面例子 |
 | 状态 · 增量条目/会话信息/思考等级事件 | ✅ | `entry_appended`、`session_info_changed`、`thinking_level_changed`、`queue_update`（`src/app/transport.rs:167` 起分支） | — | 已达标 |

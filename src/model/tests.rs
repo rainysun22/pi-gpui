@@ -576,17 +576,26 @@ mod policy_tests {
     }
 
     #[test]
-    fn the_track_places_entries_by_their_own_timestamp() {
-        let first = 1_000.0;
-        let last = 2_000.0;
-        assert_eq!(track_left(1_000.0, first, last, 640.0), 0.0);
-        assert_eq!(track_left(1_500.0, first, last, 640.0), 320.0);
-        // Never past the end of the band, and never negative.
-        assert_eq!(track_left(2_000.0, first, last, 640.0), 637.0);
-        assert_eq!(track_left(9_000.0, first, last, 640.0), 637.0);
-        // pi sent no timestamp, or there is only one entry: sit at the start.
-        assert_eq!(track_left(0.0, first, last, 640.0), 0.0);
-        assert_eq!(track_left(1_000.0, 5.0, 5.0, 640.0), 0.0);
+    fn the_track_buckets_entries_into_shared_slots() {
+        let row = |role: &str, at: f64| EntryRow {
+            role: role.into(),
+            stamp_ms: at,
+            ..Default::default()
+        };
+        let rows = vec![
+            row("user", 1_000.0),
+            row("assistant", 1_500.0),
+            row("toolResult", 2_000.0),
+        ];
+        let grid = track_slots(&rows, 11);
+        assert_eq!(grid.len(), 11);
+        assert!(grid[0][0], "user at the start of the band");
+        assert!(grid[5][1], "assistant half way");
+        assert!(grid[10][2], "tool result at the end");
+        assert!(!grid[3][1], "an empty stretch stays empty");
+        // Rows without a timestamp still show up, in the first slot.
+        let undated = track_slots(&[row("user", 0.0)], 4);
+        assert!(undated[0][0]);
     }
 
     #[test]

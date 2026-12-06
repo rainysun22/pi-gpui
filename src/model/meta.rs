@@ -99,15 +99,34 @@ pub struct EntryRow {
     pub stamp_ms: f64,
 }
 
-/// Where an entry sits on the track, as a horizontal offset in `width` pixels.
-///
-/// Entries pi sent without a timestamp collapse to the start of the band; a
-/// single-entry session has no span, so everything sits at zero.
-pub(crate) fn track_left(stamp_ms: f64, first: f64, last: f64, width: f32) -> f32 {
-    if stamp_ms <= 0.0 || last <= first {
-        return 0.0;
+/// Buckets the session timeline into `slots` columns so every lane shares one
+/// time axis. A slot is marked for the lane of each entry that lands in it;
+/// entries pi sent without a timestamp fill the first slot.
+pub(crate) fn track_slots(rows: &[EntryRow], slots: usize) -> Vec<[bool; 4]> {
+    let slots = slots.max(1);
+    let mut grid = vec![[false; 4]; slots];
+    let (first, last) = rows
+        .iter()
+        .filter(|row| row.stamp_ms > 0.0)
+        .fold((f64::MAX, f64::MIN), |(low, high), row| {
+            (low.min(row.stamp_ms), high.max(row.stamp_ms))
+        });
+    let span = if last > first { last - first } else { 0.0 };
+    for row in rows {
+        let index = if span > 0.0 && row.stamp_ms > 0.0 {
+            (((row.stamp_ms - first) / span) * (slots - 1) as f64).round() as usize
+        } else {
+            0
+        };
+        let lane = match row.lane() {
+            Lane::Input => 0,
+            Lane::Model => 1,
+            Lane::Tool => 2,
+            Lane::Other => 3,
+        };
+        grid[index.min(slots - 1)][lane] = true;
     }
-    (((stamp_ms - first) / (last - first)) as f32 * width).clamp(0.0, (width - 3.0).max(0.0))
+    grid
 }
 
 /// Which lane of the track an entry belongs to.

@@ -116,7 +116,6 @@ impl PiApp {
             UiAction::ToggleSidebar => self.show_sidebar = !self.show_sidebar,
             UiAction::ToggleInspector => self.show_inspector = !self.show_inspector,
             UiAction::TabSession => self.inspector_tab = InspectorTab::Session,
-            UiAction::TabTree => self.open_tree_dialog(window, cx),
             UiAction::TabBash => self.inspector_tab = InspectorTab::Bash,
         }
         cx.notify();

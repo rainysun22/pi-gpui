@@ -62,6 +62,15 @@ enum InspectorTab {
     Bash,
 }
 
+/// Which face of the one session the center column shows. Both views read the
+/// same RPC data; switching never touches pi.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum View {
+    #[default]
+    Conversation,
+    Trajectory,
+}
+
 /// Which slice of the session log the tree dialog lists.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TreeView {
@@ -120,8 +129,6 @@ enum UiAction {
     ToggleInspector,
     TabSession,
     TabBash,
-    /// Open the session tree and trajectory dialog.
-    TabTree,
     AbortBash,
     Reconnect,
     Stats,
@@ -179,6 +186,8 @@ pub struct PiApp {
     show_sidebar: bool,
     show_inspector: bool,
     inspector_tab: InspectorTab,
+    /// Conversation or trajectory; a display choice only.
+    view: View,
     /// Which lane the tree dialog lists.
     tree_view: TreeView,
     /// Search box inside the tree dialog.
@@ -388,6 +397,7 @@ impl PiApp {
             show_sidebar: true,
             show_inspector: true,
             inspector_tab: InspectorTab::Session,
+            view: View::Conversation,
             tree_view: TreeView::All,
             tree_filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter entries")),
             _tree_filter: None,
@@ -593,7 +603,11 @@ impl Render for PiApp {
                             .min_w_0()
                             .min_h_0()
                             .h_full()
-                            .child(self.transcript(cx))
+                            .child(self.view_tabs(cx))
+                            .child(match self.view {
+                                View::Conversation => self.transcript(cx).flex_1().min_h_0(),
+                                View::Trajectory => self.trajectory(cx).flex_1().min_h_0(),
+                            })
                             .child(self.composer_view(window, cx)),
                     )
                     .when(self.show_inspector, |this| this.child(self.inspector(cx))),

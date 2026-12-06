@@ -605,6 +605,12 @@ impl PiApp {
             "prompt" => self.handle_prompt_response(&data, rollback, cx),
             "get_state" => {
                 self.status.apply(&data);
+                // Startup and pi-driven switches both land here: load the log
+                // of the session now on screen so the trajectory is not empty
+                // until the first `entry_appended`.
+                if self.entries_session != self.status.session_file {
+                    self.load_entries(true, cx);
+                }
                 if self
                     .status
                     .model

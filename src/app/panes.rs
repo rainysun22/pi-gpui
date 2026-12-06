@@ -329,6 +329,361 @@ impl PiApp {
             )
     }
 
+    /// The two faces of the session, the way the reference presents them. Both
+    /// read the same RPC data; picking one never touches pi.
+    pub(super) fn view_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let selected = match self.view {
+            View::Conversation => 0,
+            View::Trajectory => 1,
+        };
+        let tabs = TabBar::new("view-tabs")
+            .selected_index(selected)
+            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                this.view = if *index == 1 {
+                    View::Trajectory
+                } else {
+                    View::Conversation
+                };
+                cx.notify();
+            }))
+            .child(Tab::new().label("对话"))
+            .child(Tab::new().label("轨迹"));
+
+        h_flex()
+            .w_full()
+            .flex_shrink_0()
+            .px_2()
+            .pt_2()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(tabs)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(match self.view {
+                        View::Conversation => format!("{} message(s)", self.conv.rows()),
+                        View::Trajectory => {
+                            let count = self.entries.len();
+                            format!("{count} entr{}", if count == 1 { "y" } else { "ies" })
+                        }
+                    }),
+            )
+    }
+
+    /// The session log as a trajectory: a lane band positioned by each entry's
+    /// own timestamp, the branch pi reports, and every entry in session order.
+    /// Everything comes from `get_entries`/`get_tree` plus `entry_appended`, so
+    /// it fills in while the agent runs.
+    pub(super) fn trajectory(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let query = self.tree_filter.read(cx).value().to_lowercase();
+
+        let lane_color = |lane: model::Lane| match lane {
+            model::Lane::Input => theme.accent,
+            model::Lane::Model => theme.success,
+            model::Lane::Tool => theme.warning,
+            model::Lane::Other => theme.muted_foreground,
+        };
+
+        let views = h_flex()
+            .gap_1()
+            .children(TreeView::ALL.iter().map(|candidate| {
+                let picked = *candidate;
+                Button::new(format!("trajectory-view-{}", picked.label()))
+                    .xsmall()
+                    .ghost()
+                    .selected(picked == self.tree_view)
+                    .label(picked.label())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.tree_view = picked;
+                        cx.notify();
+                    }))
+            }));
+
+        // 96 columns keep the band cheap to paint while still showing gaps.
+        let grid = model::track_slots(&self.entries, 96);
+        let first_clock = self
+            .entries
+            .iter()
+            .find(|entry| !entry.clock.is_empty())
+            .map(|entry| entry.clock.clone())
+            .unwrap_or_default();
+        let last_clock = self
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| !entry.clock.is_empty())
+            .map(|entry| entry.clock.clone())
+            .unwrap_or_default();
+
+        let mut lanes: Vec<Div> = Vec::new();
+        for (lane_ix, lane) in [
+            model::Lane::Input,
+            model::Lane::Model,
+            model::Lane::Tool,
+            model::Lane::Other,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let color = lane_color(lane);
+            let cells: Vec<Div> = grid
+                .iter()
+                .map(|slot| {
+                    div()
+                        .flex_1()
+                        .h(px(9.))
+                        .rounded(px(1.))
+                        .when(slot[lane_ix], |this| this.bg(color))
+                })
+                .collect();
+            let count = self
+                .entries
+                .iter()
+                .filter(|entry| entry.lane() == lane)
+                .count();
+            lanes.push(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(52.))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(lane.label()),
+                    )
+                    .child(h_flex().flex_1().min_w_0().gap_0p5().children(cells))
+                    .child(
+                        div()
+                            .w(px(56.))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(count.to_string()),
+                    ),
+            );
+        }
+
+        let rows: Vec<model::EntryRow> = self
+            .entries
+            .iter()
+            .filter(|row| self.tree_view.wants(row))
+            .filter(|row| query.is_empty() || row.haystack().contains(&query))
+            .cloned()
+            .collect();
+
+        let mut list: Vec<Div> = Vec::new();
+        for entry in &rows {
+            let lane = lane_color(entry.lane());
+            list.push(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .py_0p5()
+                    .text_xs()
+                    .child(
+                        div()
+                            .w(px(56.))
+                            .flex_shrink_0()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(if entry.clock.is_empty() {
+                                "--:--:--".to_string()
+                            } else {
+                                entry.clock.clone()
+                            }),
+                    )
+                    .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(lane))
+                    .child(
+                        div()
+                            .w(px(104.))
+                            .flex_shrink_0()
+                            .truncate()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(if entry.lane() == model::Lane::Tool {
+                                theme.warning
+                            } else {
+                                theme.foreground
+                            })
+                            .child(if entry.tool.is_empty() {
+                                entry.kind.clone()
+                            } else {
+                                entry.tool.clone()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.foreground)
+                            .child(truncate(&entry.preview, 150)),
+                    ),
+            );
+        }
+        if list.is_empty() {
+            list.push(
+                div()
+                    .p_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(if self.entries.is_empty() {
+                        "pi has not reported any session entries yet."
+                    } else {
+                        "No entries match this view and filter."
+                    }),
+            );
+        }
+
+        let mut branches: Vec<Div> = Vec::new();
+        for entry in &self.tree {
+            branches.push(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .py_0p5()
+                    .pl(px(8.0 * entry.depth as f32))
+                    .text_xs()
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(entry_icon(&entry.kind)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if entry.depth == 0 {
+                                theme.foreground
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .child(truncate(&entry.label, 34)),
+                    )
+                    .when(entry.depth == 0, |this| {
+                        this.child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_color(theme.muted_foreground)
+                                .child(truncate(&entry.id, 8)),
+                        )
+                    }),
+            );
+        }
+        if branches.is_empty() {
+            branches.push(
+                div()
+                    .p_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("pi has not reported a branch yet."),
+            );
+        }
+
+        v_flex()
+            .w_full()
+            .h_full()
+            .min_h_0()
+            .child(
+                h_flex()
+                    .px_2()
+                    .py_1()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .child(views)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().w(px(220.)).child(Input::new(&self.tree_filter)))
+                            .child(
+                                Button::new("trajectory-load")
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Load entries")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.action(UiAction::LoadEntries, window, cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .mx_2()
+                    .p_2()
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
+                    .child(
+                        v_flex().gap_1().children(lanes).child(
+                            h_flex()
+                                .gap_2()
+                                .child(div().w(px(52.)).flex_shrink_0())
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .justify_between()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(first_clock)
+                                        .child(last_clock),
+                                ),
+                        ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_3()
+                    .px_2()
+                    .py_2()
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .w(px(220.))
+                            .h_full()
+                            .min_h_0()
+                            .flex_shrink_0()
+                            .child(section(&theme, "BRANCH"))
+                            .child(
+                                div()
+                                    .id("trajectory-branch")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .child(v_flex().gap_0().children(branches)),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .min_h_0()
+                            .child(section(&theme, "ENTRIES"))
+                            .child(
+                                div()
+                                    .id("trajectory-entries")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .child(v_flex().gap_0().children(list)),
+                            ),
+                    ),
+            )
+    }
+
     pub(super) fn transcript(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let entity = cx.entity().clone();
@@ -740,18 +1095,7 @@ impl PiApp {
                     .gap_1()
                     .items_center()
                     .justify_between()
-                    .child(tabs)
-                    .child(
-                        Button::new("open-tree")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::ListTree)
-                            .label("Tree")
-                            .tooltip("Session tree and trajectory")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.action(UiAction::TabTree, window, cx)
-                            })),
-                    ),
+                    .child(tabs),
             )
             .child({
                 let body: AnyElement = match self.inspector_tab {

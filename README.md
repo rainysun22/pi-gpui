@@ -49,17 +49,23 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
   for auto-compaction and auto-retry, steering mode, abort, reconnect.
 - *Bash*: command history with output, exit codes and per-command cancel.
 
-**Tree**
+**对话 / 轨迹**
 
-The `Tree` button at the right of the inspector tabs opens the session log as a
-trajectory: one strip per lane (`Input`, `Model`, `Tool`, `Other`) where each block
-sits at its entry's own timestamp (so a pause shows as a gap, and the first and last
-clock labels bound the band), the branch pi reports in `get_tree` on the left (with
-entry ids), and the entries themselves on the right — `HH:MM:SS`, the role or tool
-name, and the preview. `All` / `Turns` / `Tools` narrow the list, the filter box
-searches time, kind, tool and text, and `Load entries` pulls new rows incrementally.
-The dialog re-reads the app each time it renders, so changing the view or typing in
-the filter updates it in place.
+Two tabs above the conversation split the one session into two readings. They are
+views of the same pi session, not two data sets: 对话 draws `get_messages` (plus the
+streaming events), 轨迹 draws `get_entries`/`get_tree` (plus `entry_appended`). Both
+live in memory for the session on screen, so switching tabs sends nothing to pi and
+never touches a running turn.
+
+轨迹 is the session tree as a trajectory: one lane band (`Input`, `Model`, `Tool`,
+`Other`) whose columns are time buckets, so a pause shows as a gap and the first and
+last clock labels bound the band; the branch pi reports in `get_tree` on the left
+(with entry ids); and every entry in session order on the right — `HH:MM:SS`, the
+role or tool name, and the preview. `All` / `Turns` / `Tools` narrow the list, the
+filter box searches time, kind, tool and text, and `Load entries` pulls new rows
+incrementally. Rows are added as pi appends entries, so the view fills in during a
+run, and a session opened from the sidebar or from `--session` loads its log when
+`get_state` reports the new session file.
 
 **Agent integration**
 
