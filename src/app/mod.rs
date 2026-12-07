@@ -23,6 +23,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogClose, DialogFooter},
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    menu::{DropdownMenu as _, PopupMenuItem},
     message_scroller::{MessageScroller, MessageScrollerState},
     progress::Progress,
     switch::Switch,
@@ -170,6 +171,16 @@ pub struct PiApp {
     facts_loading: bool,
     /// Search text for the session list.
     session_filter: Entity<InputState>,
+    /// How the sidebar groups, orders, folds and filters sessions.
+    ws: model::ViewState,
+    /// True when the sidebar's search box is revealed.
+    search_open: bool,
+    /// Session file being dragged for a manual reorder.
+    dragging: Option<String>,
+    /// Session whose name to set once pi has switched to it.
+    pending_rename: Option<String>,
+    /// Workspace key the rename dialog is editing.
+    ws_rename_key: Option<String>,
     tree: Vec<EntryInfo>,
     entries: Vec<EntryRow>,
     fork_points: Vec<ForkPoint>,
@@ -358,6 +369,8 @@ impl PiApp {
         let export_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Path to a .html file"));
 
+        let prefs = model::Prefs::load();
+        let ws = prefs.workspace.clone();
         let mut app = Self {
             client,
             conv: Conversation::default(),
@@ -375,9 +388,16 @@ impl PiApp {
             mention_files: Vec::new(),
             mention_loading: false,
             menu_index: 0,
-            prefs: model::Prefs::load(),
+            prefs,
             facts_loading: false,
-            session_filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions")),
+            session_filter: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Search sessions and workspaces")
+            }),
+            ws,
+            search_open: false,
+            dragging: None,
+            pending_rename: None,
+            ws_rename_key: None,
             tree: Vec::new(),
             entries: Vec::new(),
             fork_points: Vec::new(),

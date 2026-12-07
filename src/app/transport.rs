@@ -775,6 +775,14 @@ impl PiApp {
                     self.refresh_sessions(cx);
                     self.activity.clear();
                     self.say("Session switched");
+                    // A rename asked for on another session: pi has it open now,
+                    // so the name can finally be applied.
+                    if let Some(name) = self.pending_rename.take() {
+                        let id =
+                            rpc::client(cx).request("set_session_name", json!({ "name": name }));
+                        self.rename_request.issue(&id);
+                        self.activity = "Renaming the session…".to_string();
+                    }
                 } else {
                     // Cancelled: the old session is still current, and events
                     // were ignored while switching; resync what they missed.

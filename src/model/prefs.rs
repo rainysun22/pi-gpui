@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::workspaces::ViewState;
+
 const FILE_NAME: &str = "settings.json";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -21,6 +23,9 @@ pub(crate) struct Prefs {
     pub font_size: f32,
     /// Monospace size in px, used by tool output and telemetry readouts.
     pub mono_font_size: f32,
+    /// How the sidebar groups, orders, folds and filters sessions. This is a
+    /// view state of the client, not something pi stores.
+    pub workspace: ViewState,
 }
 
 impl Default for Prefs {
@@ -31,6 +36,7 @@ impl Default for Prefs {
             show_inspector: true,
             font_size: 15.0,
             mono_font_size: 12.5,
+            workspace: ViewState::default(),
         }
     }
 }
@@ -69,6 +75,10 @@ impl Prefs {
             show_inspector: flag("showInspector", defaults.show_inspector),
             font_size: number("fontSize", defaults.font_size),
             mono_font_size: number("monoFontSize", defaults.mono_font_size),
+            workspace: value
+                .get("workspace")
+                .map(ViewState::from_value)
+                .unwrap_or_default(),
         }
     }
 
@@ -79,6 +89,7 @@ impl Prefs {
             "showInspector": self.show_inspector,
             "fontSize": self.font_size,
             "monoFontSize": self.mono_font_size,
+            "workspace": self.workspace.to_value(),
         })
     }
 
@@ -163,6 +174,10 @@ mod tests {
             show_inspector: true,
             font_size: 17.0,
             mono_font_size: 13.0,
+            workspace: ViewState {
+                grouping: crate::model::Grouping::Flat,
+                ..ViewState::default()
+            },
         };
         assert_eq!(Prefs::from_value(&prefs.to_value()), prefs);
     }

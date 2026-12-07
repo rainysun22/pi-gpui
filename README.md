@@ -21,16 +21,34 @@ agent — same models, tools, extensions, sessions and cost accounting as the CL
 - Per-turn usage: input/output/cache tokens, cost, context percent, and a token
   breakdown dialog.
 
-**Sessions**
+**Workspaces**
 
-- Sidebar list of the session store, read straight from disk by a read-only indexer
-  (`src/session_index.rs`): it walks `<agentDir>/sessions/*/*.jsonl`, reads the header
-  (`id`, `cwd`, `timestamp`), the last `session_info` name, the message count and the
-  first user text, and nothing else. Rows are grouped by the cwd each file records,
-  sorted by last activity, filterable, and a click sends `switch_session` with the path.
-- Files that are partial, malformed or not a session are skipped with a visible
-  diagnostic instead of being silently dropped, and duplicates are collapsed by id
-  keeping the newer file. The indexer never writes to the store.
+- The sidebar is a workspace list, not a flat session list. A workspace is one
+  directory: sessions are grouped by the `cwd` recorded in their own header, so two
+  folders with the same name stay two workspaces and a session without a readable
+  `cwd` lands in `Ungrouped` — nothing is guessed from titles or paths.
+- The store itself is still read by the read-only indexer (`src/session_index.rs`),
+  which walks `<agentDir>/sessions/*/*.jsonl` and reads only the header (`id`, `cwd`,
+  `timestamp`), the last `session_info` name, the message count and the first user
+  text. Files that are partial, malformed or not a session are skipped with a visible
+  diagnostic, duplicates are collapsed by id keeping the newer file, and the indexer
+  never writes to the store.
+- The title bar carries the list's own tools: `+` adds a workspace (a directory plus an
+  optional display name, with `Add and run pi here` for the restart), and the sliders
+  button holds the view settings — grouping (by workspace or flat), ordering (last
+  update or manual drag order) and the archive filter (unarchived by default, all,
+  archived). A `Reload session store` item rescans pi's files.
+- A workspace can be renamed; the alias is display-only and the grouping keeps using
+  the normalised directory, so renaming never moves a session or rewrites a file.
+  Workspaces can be folded, and manual order can be dragged inside one workspace.
+- Each session row has a menu: rename (pi names only the session it has open, so the
+  client switches first and then sends `set_session_name`), archive/unarchive, and
+  copy of the session id. **pi 1.7.0 has no archive flag for sessions** — no RPC and no
+  field in the store — so archiving is this client's own view state, persisted in
+  `%APPDATA%\pi-gpui\settings.json`; pi's session file is never touched.
+- The magnifier under the list title is a toggle: it opens the search box, clicking it
+  again closes the box while keeping the query. Search matches session titles,
+  workspace names and directories live, and results stay inside their workspace.
 - New (optionally from an earlier transcript), clone, switch-by-path, fork-from-message,
   session renaming, HTML export, manual and automatic compaction, copy of the
   authoritative last reply.
@@ -221,6 +239,7 @@ the file. Afterwards the inspector offers `Open` and `Locate` for the exported f
 src/main.rs            bootstrap: gpui_kit::init + window
 src/rpc.rs             child process, JSONL transport, request ids, base64
 src/session_index.rs   read-only session-store indexer (header, title, messages, mtime)
+src/model/workspaces.rs workspace grouping, search, archive filter and manual order
 src/pi_files.rs        read-only pi config/trust readers + background fact scan
 src/model/             protocol → render model; `prefs.rs` is this app's own settings
 src/app/               view: header, sidebar, transcript, composer, inspector, dialogs
@@ -238,6 +257,8 @@ cargo test
 `src/model/tests.rs` covers message parsing, streaming deltas, tool execution folding,
 compaction events, extension-UI cancel payloads, command metadata and the held-prompt
 queue. `src/session_index.rs` covers header parsing, name/title fallbacks, truncated
+lines, duplicates and the real-store smoke test; `src/model/workspaces.rs` covers
+grouping by the recorded cwd, search, the archive filter, aliases and manual order.
 files, ISO timestamps with offsets, duplicate collapsing, store scanning and the age
 formatter. `src/pi_files.rs` covers pi's path resolution (agent dir, session dir env
 override), nearest-entry trust lookup (true/false/null/invalid/missing), settings row

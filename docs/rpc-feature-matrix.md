@@ -1,8 +1,8 @@
 # Pi 能力 ↔ GPUI 实现总表
 
-- 基准：Pi Agent **1.7.0**（`C:/Users/Liuzifeng/.pi/agent/install/releases/1.7.0/…/pi-coding-agent`）+ 本仓库 `master @ 41d4c42` + 未提交改动。
+- 基准：Pi Agent **1.7.0**（`C:/Users/Liuzifeng/.pi/agent/install/releases/1.7.0/…/pi-coding-agent`）+ 本仓库 `master @ e69b18d` + 未提交改动（Workspace 侧栏）。
 - **本客户端不加载任何扩展、不传 `-e`**：会话存储、设置与信任由本地只读读取（`src/session_index.rs`、`src/pi_files.rs`），运行时交互仍只有 JSON-RPC；`pi --version` 是唯一额外调用的官方只读 CLI。
-- 判断口径：**Pi 是唯一 Runtime；运行时优先 RPC；pi 自己的配置文件与会话存储可只读解析（不写）；不得引入扩展、CLI 管理面或第二套逻辑；没有任何官方读法时记为不接。**
+- 判断口径：**Pi 是唯一 Runtime；运行时优先 RPC；pi 自己的配置文件与会话存储可只读解析（不写）；不得引入扩展、CLI 管理面或第二套逻辑；没有任何官方读法时记为不接。** 纯 UI 状态（侧栏分组/排序/归档/折叠/别名/手动顺序）存在本客户端自己的 `%APPDATA%\pi-gpui\settings.json`，不碰 pi 的文件。
 - 行内 `pi/…` 指 Pi 安装目录，`src/…` 指本仓库代码（含行号）。
 
 | 功能 | GPUI 是否已实现 | GPUI 通过什么方式实现 | 未实现时：官方推荐做法 | 我们的判断 |
@@ -25,11 +25,12 @@
 | 上下文 · token/成本/上下文占用 | ✅ | `get_session_stats` + 消息级 `usage`（`src/app/transport.rs:56`、`src/app/dialogs.rs:13`） | — | 已达标 |
 | 队列 · steering/follow-up 模式切换 | ✅ | `set_steering_mode`/`set_follow_up_mode`，值以 `get_state` 回读为准（`src/app/actions.rs:352`、`:367`、`src/app/transport.rs:777`） | — | 已达标 |
 | 会话 · 新建（空白或按父会话分叉） | ✅ | `new_session`（可带 `parentSession`）（`src/app/dialogs.rs:758`、`:799`、`src/app/actions.rs:34`） | — | 已达标 |
-| 会话 · 按路径切换 | ✅ | `switch_session`（`src/app/dialogs.rs:833`、`src/app/actions.rs:374`） | — | 已达标（无列表，只能手输路径） |
+| 会话 · 按路径切换 | ✅ | `switch_session`（`src/app/actions.rs::open_session_path`/`switch_session_to`、`src/app/dialogs.rs` 的按路径对话框） | — | 已达标（侧栏列表点选即按路径切换） |
 | 会话 · fork / clone | ✅ | `fork` + `get_fork_messages` / `clone`（`src/app/dialogs.rs:882`、`:911`、`src/app/actions.rs:84`、`:89`） | — | 已达标 |
 | 会话 · 改名 | ✅ | `set_session_name` + `session_info_changed` 事件（`src/app/dialogs.rs:618`、`:661`、`src/app/mod.rs:399`） | — | 已达标 |
-| 会话 · 列表 / 搜索 / 排序 / 分组 / 最近会话 | ✅ | 只读索引器 `src/session_index.rs::scan` 读 `<agentDir>/sessions/*/*.jsonl`，只解析会话头（`id`/`cwd`/`timestamp`）+ 最后一条 `session_info` 名称 + 消息数 + 首条用户文本；`src/app/panes.rs::session_list` 按文件 cwd 分组、按最后活动倒序渲染，`session_filter` 过滤，点击 `open_session` → `switch_session`（`src/app/actions.rs`） | RPC 无会话枚举；官方文档的替代方式是 Extensions API（本任务禁止加载任何扩展） | 已达标：只读索引，不写、不猜、不改源文件 |
-| 会话 · cwd 跟随会话 | ✅ | 会话头里的 `cwd` → `IndexedSession::cwd` → `session_cwd`；侧栏 `workdir_line` 显示启动目录，并与 `session …` 并列（不同才显示），未知时显示 `unknown`；切换/新建/fork 后清空并重新匹配（`src/app/transport.rs`、`src/app/actions.rs::open_session`） | RPC 无 cwd 字段 | 已达标：绝不用启动目录冒充会话目录 |
+| 会话 · 工作区列表 / 搜索 / 排序 / 分组 | ✅ | 只读索引器 `src/session_index.rs::scan` 读 `<agentDir>/sessions/*/*.jsonl`，只解析会话头（`id`/`cwd`/`timestamp`）+ 最后一条 `session_info` 名称 + 消息数 + 首条用户文本；`src/model/workspaces.rs::build` 分组/排序/归档过滤/别名/手动顺序，`src/app/panes.rs::workspace_rows`/`session_row`/`search_row` 渲染，`src/app/actions.rs::workspace_groups`/`set_grouping`/`set_sort`/`set_archive_filter`/`toggle_collapsed`/`move_workspace`/`drop_session`/`add_workspace`/`rename_workspace_at`/`archive_session`/`copy_session_id`/`rename_session_at`/`save_workspace`，视图状态存 `%APPDATA%\pi-gpui\settings.json`（`src/model/prefs.rs`） | RPC 无会话枚举；官方文档的替代方式是 Extensions API（本任务禁止加载任何扩展） | 已达标：只读索引 + 纯视图状态，不写 pi 文件、不猜 cwd、不伪造 pi 能力 |
+| 会话 · cwd 跟随会话 | ✅ | 会话头里的 `cwd` → `IndexedSession::cwd` → `session_cwd`；侧栏 `workdir_line` 显示启动目录，未知时显示 `unknown`；工作区分组本身就用这个 cwd（`src/model/workspaces.rs::key_of`），切换/新建/fork 后清空并重新匹配（`src/app/transport.rs`、`src/app/actions.rs::open_session`） | RPC 无 cwd 字段 | 已达标：绝不用启动目录冒充会话目录 |
+| 会话 · 归档 / 取消归档 | ⚠️ 仅客户端 | 归档是**本客户端的视图状态**（`%APPDATA%\pi-gpui\settings.json` 的 `workspace.archived`），会话文件原样不动；`src/app/actions.rs::archive_session`、`src/model/workspaces.rs::set_archived`、`src/model/prefs.rs` | pi 1.7.0 没有会话归档能力（`grep -rin archiv pi/dist` 只命中 bug report 的 zip 归档）；无 RPC、无 settings 键 | 已达标（明确标注为客户端视图状态，不伪装成 pi 能力） |
 | 会话 · 删除 | ❌ | — | 仅交互式：`/resume` 选择器删除（`pi/docs/sessions.md:34`；拒绝删当前会话、优先回收站，`pi/dist/modes/interactive/components/session-selector.js:344`、`:573`） | **不接**：自删文件即重复实现，保留在 TUI |
 | 会话 · 导入（保留 id 与 cwd） | ❌ | — | 仅交互式 `/import`（`pi/docs/sessions.md:31`）或 SDK | **不接**：`switch_session` 语义不同，自建导入会造出第二套会话管理 |
 | 会话 · JSONL 导出 | ❌ | 只接了 `export_html`（`src/app/dialogs.rs:676`、`:742`） | 仅交互式 `/export`（HTML 或 JSONL，`pi/docs/slash-commands.md:38`） | **不接**：自拼 JSONL 属重复实现 |
@@ -48,7 +49,7 @@
 | 资源 · 技能/命令正文查看 | ❌ | — | 无 RPC，且不提供资源正文读取入口（`pi/docs/rpc-commands.md:788` 只给 `path`） | **暂不支持**：不自读文件，等官方 `read_resource` 类接口 |
 | 设置 · pi 配置只读展示（global + project，原始值） | ✅ | `src/pi_files.rs::load` 读 `<agentDir>/settings.json` 与 `<cwd>/.pi/settings.json`：`SettingsFile::rows` 文档键优先、未知键保留、值原样 JSON；设置对话框 `PI SETTINGS · GLOBAL` / `PI SETTINGS · PROJECT` 两区并列展示（`src/app/dialogs.rs::open_settings_dialog`，入口在侧栏左下）；不合并、不写回，项目区在未信任时标注「pi 仅在信任时应用」 | 无 RPC；官方无读取入口 | 已达标：展示来源与原文，不伪装运行时生效值 |
 | 设置 · 自定义 provider（`models.json` 只读） | ✅ | `src/pi_files.rs::Provider` 只取 `providers.<name>.baseUrl` / `api` / `models[].id`（排序），`apiKey` 从不读取；对话框 `MODELS.JSON (READ-ONLY)` 区 | 无 RPC | 已达标：不读密钥 |
-| 设置 · 编辑
+| 设置 · 编辑 | ❌ | — | 仅交互式 `/settings` 与 `pi config`（TUI 选择器，`pi/docs/cli.md:269`）；扩展中的 `pi.getSettings()` 只读 | **不接**：写入会造出第二套配置逻辑，保留在 TUI |
 | 信任 · 项目信任判定（三态） | ✅ | `src/pi_files.rs::trust_in` 只读 `<agentDir>/trust.json`：逐级向上找最近条目，`true`/`false`/`null`/缺记录/坏文件分别映射为 trusted / not trusted / unknown（含原因）；对话框 `PROJECT TRUST (READ-ONLY)` 展示判定、store 路径、受影响资源（`resources()`），并说明 `--approve` 只是本次启动 | 无 RPC；官方信任库见 `pi/dist/core/trust-manager.js` | 已达标：不写、不批准、不把未知当已信任 |
 | 信任 · 持久化写入 | ❌ | — | 仅 `/trust` 或启动参数 `-a/--approve`、`-na/--no-approve`（`pi/docs/security.md:27-35`） | **不接**：不写信任库 |
 | 认证 · 状态查询 | ❌ | — | CLI `pi auth check --provider <p> --json`（`pi/docs/cli.md:321-336`） | **本轮不接**：需另起官方 CLI，与四项基础能力无关 |

@@ -1252,4 +1252,225 @@ impl PiApp {
             )
         });
     }
+
+    /// Name a session that is not open yet: pi renames the session it has
+    /// current, so the client switches first and applies the name afterwards.
+    pub(super) fn open_session_name_dialog(
+        &mut self,
+        path: &str,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = self.name_input.clone();
+        let start = label.to_string();
+        input.update(cx, |state, cx| {
+            state.set_value(start.clone(), window, cx);
+            let end = start.chars().count() as u32;
+            state.set_cursor_position(Position::new(0, end), window, cx);
+        });
+        let path = path.to_string();
+        let me = self.me.clone();
+        let first_focus = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let field = input.clone();
+            let save = input.clone();
+            if first_focus.replace(false) {
+                field.update(cx, |state, cx| state.focus(window, cx));
+            }
+            let target = path.clone();
+            let me = me.clone();
+            dialog
+                .title("Rename session")
+                .w(px(460.))
+                .child(Input::new(&field).cleanable(true))
+                .child(
+                    div()
+                        .pt_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("pi names only the session it has open, so the client switches to it first."),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("session-name-cancel").outline().label("Cancel")),
+                        )
+                        .child(DialogAction::new().child(
+                            Button::new("session-name-save").primary().label("Save").on_click(
+                                move |_, window, cx| {
+                                    let name = save.read(cx).value().trim().to_string();
+                                    let path = target.clone();
+                                    let _ = me.update(cx, |app, cx| {
+                                        if name.is_empty() {
+                                            app.banner =
+                                                Some("Session name cannot be empty".into());
+                                            app.banner_kind = BannerKind::Error;
+                                        } else if app.status.session_file == path {
+                                            let id = rpc::client(cx).request(
+                                                "set_session_name",
+                                                json!({ "name": name }),
+                                            );
+                                            app.rename_request.issue(&id);
+                                        } else {
+                                            app.pending_rename = Some(name);
+                                            app.say("Switching to the session so pi can rename it");
+                                            app.switch_session_to(&path, cx);
+                                        }
+                                        cx.notify();
+                                    });
+                                    window.close_dialog(cx);
+                                },
+                            ),
+                        )),
+                )
+        });
+    }
+
+    /// A workspace is a directory: adding one registers the folder (and an
+    /// optional display name) here, and pi keeps owning the sessions inside.
+    pub(super) fn open_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path_input = self.path_input.clone();
+        let name_input = self.name_input.clone();
+        path_input.update(cx, |state, cx| state.set_value("", window, cx));
+        name_input.update(cx, |state, cx| state.set_value("", window, cx));
+        let me = self.me.clone();
+        let first_focus = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let path = path_input.clone();
+            let name = name_input.clone();
+            if first_focus.replace(false) {
+                path.update(cx, |state, cx| state.focus(window, cx));
+            }
+            let add = path.clone();
+            let add_name = name.clone();
+            let add_me = me.clone();
+            let run = path.clone();
+            let run_name = name.clone();
+            let run_me = me.clone();
+            dialog
+                .title("New workspace")
+                .w(px(560.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("A workspace is a directory. pi keeps owning the sessions in it."),
+                        )
+                        .child(div().text_xs().child("Directory"))
+                        .child(Input::new(&path).cleanable(true))
+                        .child(div().text_xs().child("Display name (optional)"))
+                        .child(Input::new(&name).cleanable(true)),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("workspace-cancel").outline().label("Cancel")),
+                        )
+                        .child(
+                            Button::new("workspace-add").primary().label("Add").on_click(
+                                move |_, window, cx| {
+                                    let path = add.read(cx).value().trim().to_string();
+                                    let alias = add_name.read(cx).value().trim().to_string();
+                                    let mut added = false;
+                                    let _ = add_me.update(cx, |app, cx| {
+                                        added = app.add_workspace(&path, &alias, cx);
+                                    });
+                                    if added {
+                                        window.close_dialog(cx);
+                                    }
+                                },
+                            ),
+                        )
+                        .child(
+                            Button::new("workspace-run")
+                                .outline()
+                                .label("Add and run pi here")
+                                .on_click(move |_, window, cx| {
+                                    let path = run.read(cx).value().trim().to_string();
+                                    let alias = run_name.read(cx).value().trim().to_string();
+                                    let mut added = false;
+                                    let _ = run_me.update(cx, |app, cx| {
+                                        added = app.add_workspace(&path, &alias, cx);
+                                    });
+                                    if added {
+                                        window.close_dialog(cx);
+                                        let _ = run_me.update(cx, |app, cx| {
+                                            app.restart_in(&path, window, cx);
+                                        });
+                                    }
+                                }),
+                        ),
+                )
+        });
+    }
+
+    /// A workspace name is a display alias; the directory a session runs in is
+    /// pi's and is never touched.
+    pub(super) fn open_workspace_rename_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.ws_rename_key.clone() else {
+            return;
+        };
+        let current = self.ws.label_for(Some(&key));
+        let input = self.name_input.clone();
+        input.update(cx, |state, cx| {
+            state.set_value(current.clone(), window, cx);
+            let end = current.chars().count() as u32;
+            state.set_cursor_position(Position::new(0, end), window, cx);
+        });
+        let me = self.me.clone();
+        let first_focus = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let field = input.clone();
+            let save = input.clone();
+            if first_focus.replace(false) {
+                field.update(cx, |state, cx| state.focus(window, cx));
+            }
+            let key = key.clone();
+            let me = me.clone();
+            dialog
+                .title("Rename workspace")
+                .w(px(480.))
+                .child(Input::new(&field).cleanable(true))
+                .child(
+                    div()
+                        .pt_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("The alias changes in this client only; sessions keep their own directory."),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("ws-rename-cancel").outline().label("Cancel")),
+                        )
+                        .child(DialogAction::new().child(
+                            Button::new("ws-rename-save").primary().label("Save").on_click(
+                                move |_, window, cx| {
+                                    let alias = save.read(cx).value().trim().to_string();
+                                    let key = key.clone();
+                                    let _ = me.update(cx, |app, cx| {
+                                        app.rename_workspace_at(&key, &alias, cx);
+                                    });
+                                    window.close_dialog(cx);
+                                },
+                            ),
+                        )),
+                )
+        });
+    }
 }

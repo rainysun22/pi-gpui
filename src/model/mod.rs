@@ -19,6 +19,7 @@ mod skills;
 mod tests;
 mod usage;
 mod value;
+mod workspaces;
 
 pub(crate) use block::*;
 pub(crate) use compaction::*;
@@ -31,3 +32,4 @@ pub(crate) use prompt::*;
 pub(crate) use skills::*;
 pub(crate) use usage::*;
 pub(crate) use value::*;
+pub(crate) use workspaces::*;

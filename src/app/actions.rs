@@ -828,43 +828,157 @@ impl PiApp {
         .detach();
     }
 
-    /// Sessions matching the filter box, newest first.
-    pub(super) fn visible_sessions(
-        &self,
-        cx: &Context<Self>,
-    ) -> Vec<crate::session_index::IndexedSession> {
-        let needle = self.session_filter.read(cx).value().trim().to_lowercase();
-        self.sessions
-            .iter()
-            .filter(|session| {
-                needle.is_empty()
-                    || session.label().to_lowercase().contains(&needle)
-                    || session.project().to_lowercase().contains(&needle)
-                    || session
-                        .cwd
-                        .as_deref()
-                        .map(|cwd| cwd.to_lowercase().contains(&needle))
-                        .unwrap_or(false)
-            })
-            .cloned()
-            .collect()
+    /// The live search text. Closing the box only hides it, so what was typed
+    /// is still there when it reopens.
+    pub(super) fn search_query(&self, cx: &Context<Self>) -> String {
+        if self.search_open {
+            self.session_filter.read(cx).value().to_string()
+        } else {
+            String::new()
+        }
     }
 
-    /// Sessions the sidebar shows, grouped by project and ordered by their
-    /// newest session.
-    pub(super) fn session_groups(
-        &self,
-        cx: &Context<Self>,
-    ) -> Vec<(String, Vec<crate::session_index::IndexedSession>)> {
-        let mut groups: Vec<(String, Vec<crate::session_index::IndexedSession>)> = Vec::new();
-        for session in self.visible_sessions(cx) {
-            let project = session.project();
-            match groups.iter_mut().find(|(label, _)| *label == project) {
-                Some((_, rows)) => rows.push(session),
-                None => groups.push((project, vec![session])),
-            }
+    /// Workspaces (or the flat list) with the sessions the view settings allow.
+    pub(super) fn workspace_groups(&self, cx: &Context<Self>) -> Vec<model::Group> {
+        model::build(&self.sessions, &self.ws, &self.search_query(cx))
+    }
+
+    /// Persist the sidebar's view state next to the other GPUI preferences.
+    pub(super) fn save_workspace(&mut self, cx: &mut Context<Self>) {
+        self.prefs.workspace = self.ws.clone();
+        if let Err(error) = self.prefs.save() {
+            self.warn_banner(format!("Could not save the sidebar view: {error}"));
         }
-        groups
+        cx.notify();
+    }
+
+    pub(super) fn set_grouping(&mut self, grouping: model::Grouping, cx: &mut Context<Self>) {
+        self.ws.grouping = grouping;
+        self.save_workspace(cx);
+    }
+
+    pub(super) fn set_sort(&mut self, sort: model::Sort, cx: &mut Context<Self>) {
+        self.ws.sort = sort;
+        self.save_workspace(cx);
+    }
+
+    pub(super) fn set_archive_filter(
+        &mut self,
+        archive: model::ArchiveFilter,
+        cx: &mut Context<Self>,
+    ) {
+        self.ws.archive = archive;
+        self.save_workspace(cx);
+    }
+
+    pub(super) fn toggle_collapsed(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.ws.toggle_collapsed(key);
+        self.save_workspace(cx);
+    }
+
+    pub(super) fn move_workspace(&mut self, key: &str, delta: isize, cx: &mut Context<Self>) {
+        let keys: Vec<String> = self
+            .workspace_groups(cx)
+            .iter()
+            .map(|group| group.key.clone())
+            .collect();
+        if self.ws.move_group(&keys, key, delta) {
+            self.save_workspace(cx);
+        }
+    }
+
+    /// Reveal or hide the search box. Hiding keeps the query; reopening puts
+    /// the caret back in it.
+    pub(super) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_open {
+            self.search_open = false;
+        } else {
+            self.search_open = true;
+            let filter = self.session_filter.clone();
+            filter.update(cx, |state, cx| state.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn rename_workspace_at(&mut self, key: &str, alias: &str, cx: &mut Context<Self>) {
+        if self.ws.rename_workspace(key, alias) {
+            self.save_workspace(cx);
+        }
+    }
+
+    /// Archive is this client's own view state: pi 1.7.0 has no archived flag,
+    /// so nothing about the session itself changes.
+    pub(super) fn archive_session(&mut self, path: &str, archived: bool, cx: &mut Context<Self>) {
+        self.ws.set_archived(path, archived);
+        self.say(if archived {
+            "Archived here — pi has no archive flag, so the session file is untouched"
+        } else {
+            "Moved back out of the archive"
+        });
+        self.save_workspace(cx);
+    }
+
+    pub(super) fn copy_session_id(&mut self, id: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(id.to_string()));
+        self.say(format!("Copied {id}"));
+    }
+
+    /// Rename the session on screen, or switch to the one named and rename it
+    /// once pi has it open — pi only names the session that is current.
+    pub(super) fn rename_session_at(
+        &mut self,
+        path: &str,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.status.session_file == path {
+            self.open_rename_dialog(window, cx);
+            return;
+        }
+        self.open_session_name_dialog(path, label, window, cx);
+    }
+
+    /// Register a directory as a workspace. The sessions in it stay pi's; this
+    /// only remembers where the user wants to look.
+    pub(super) fn add_workspace(
+        &mut self,
+        path: &str,
+        alias: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let path = path.trim();
+        if path.is_empty() {
+            self.warn_banner("A workspace needs a directory");
+            return false;
+        }
+        if !PathBuf::from(path).is_dir() {
+            self.warn_banner(format!("Not a directory: {path}"));
+            return false;
+        }
+        let key = model::key_of(Some(path));
+        self.ws.added.insert(key.clone());
+        if !alias.trim().is_empty() {
+            self.ws
+                .aliases
+                .insert(key.clone(), alias.trim().to_string());
+        }
+        self.ws.expand(&key);
+        self.save_workspace(cx);
+        let label = self.ws.label_for(Some(path));
+        self.say(format!("Added {label}"));
+        true
+    }
+
+    /// Manual ordering: drop `moved` before `target` inside one workspace.
+    pub(super) fn drop_session(&mut self, moved: &str, target: &str, cx: &mut Context<Self>) {
+        self.dragging = None;
+        if self.ws.drop_before(&self.sessions, moved, target) {
+            self.ws.sort = model::Sort::Manual;
+            self.save_workspace(cx);
+        } else {
+            self.warn_banner("Sessions can only be reordered inside their own workspace");
+        }
     }
 
     /// The cwd shown for the session on screen: what pi reported, or unknown.
@@ -884,6 +998,20 @@ impl PiApp {
     ) {
         self.session_cwd = session.cwd.clone();
         self.switch_session_to(&session.path.display().to_string(), cx);
+    }
+
+    /// Switch to a session file from the index, keeping its recorded cwd.
+    pub(super) fn open_session_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        if let Some(session) = self
+            .sessions
+            .iter()
+            .find(|session| session.path.display().to_string() == path)
+            .cloned()
+        {
+            self.open_session(session, cx);
+        } else {
+            self.switch_session_to(path, cx);
+        }
     }
 
     /// Start pi in another directory. pi sees it as `current_dir`, so the

@@ -96,82 +96,220 @@ impl PiApp {
             )
     }
 
-    /// Sessions from the read-only index, grouped by the cwd recorded in each
-    /// session header. Clicking a row switches pi to that file; the caption
-    /// shows the cwd the file claims, never the launch directory.
-    fn session_list(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let groups = self.session_groups(cx);
+    /// The workspace header: the title, the new-workspace button and the view
+    /// settings. Nothing else lives here, and the grouping rule is a menu item
+    /// rather than a line of text.
+    fn workspace_header(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let grouping = self.ws.grouping;
+        let sort = self.ws.sort;
+        let archive = self.ws.archive;
+        let muted = theme.muted_foreground;
+        let weak = self.me.clone();
+
+        h_flex()
+            .px_2()
+            .py_1()
+            .gap_1()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("WORKSPACES"),
+            )
+            .child(
+                Button::new("new-workspace")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .tooltip("New workspace…")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_workspace_dialog(window, cx)
+                    })),
+            )
+            .child(
+                Button::new("view-settings")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Settings2)
+                    .tooltip("Group, sort and archived sessions")
+                    .dropdown_menu(move |menu, _, _| {
+                        let mut menu = menu;
+                        for (value, label) in [
+                            (model::Grouping::Workspace, "Group by workspace"),
+                            (model::Grouping::Flat, "Flat list"),
+                        ] {
+                            let weak = weak.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(label)
+                                    .checked(grouping == value)
+                                    .on_click(move |_, _, cx| {
+                                        if let Some(this) = weak.upgrade() {
+                                            this.update(cx, |app, cx| app.set_grouping(value, cx));
+                                        }
+                                    }),
+                            );
+                        }
+                        menu = menu.separator();
+                        for (value, label) in [
+                            (model::Sort::Recent, "Sort by last update"),
+                            (model::Sort::Manual, "Manual order (drag)"),
+                        ] {
+                            let weak = weak.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(label).checked(sort == value).on_click(
+                                    move |_, _, cx| {
+                                        if let Some(this) = weak.upgrade() {
+                                            this.update(cx, |app, cx| app.set_sort(value, cx));
+                                        }
+                                    },
+                                ),
+                            );
+                        }
+                        menu = menu.separator();
+                        let reload = weak.clone();
+                        menu = menu.item(PopupMenuItem::new("Reload session store").on_click(
+                            move |_, window, cx| {
+                                if let Some(this) = reload.upgrade() {
+                                    this.update(cx, |app, cx| {
+                                        app.action(UiAction::Refresh, window, cx)
+                                    });
+                                }
+                            },
+                        ));
+                        menu = menu.separator();
+                        for value in [
+                            model::ArchiveFilter::Active,
+                            model::ArchiveFilter::All,
+                            model::ArchiveFilter::Archived,
+                        ] {
+                            let weak = weak.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(value.label())
+                                    .checked(archive == value)
+                                    .on_click(move |_, _, cx| {
+                                        if let Some(this) = weak.upgrade() {
+                                            this.update(cx, |app, cx| {
+                                                app.set_archive_filter(value, cx)
+                                            });
+                                        }
+                                    }),
+                            );
+                        }
+                        menu
+                    }),
+            )
+    }
+
+    /// The magnifier stays put: clicking it a second time closes the box. The
+    /// query itself is kept, so reopening continues where the reader left off.
+    fn search_row(&self, cx: &mut Context<Self>) -> Div {
+        let open = self.search_open;
+        h_flex()
+            .px_1()
+            .gap_1()
+            .items_center()
+            .child(
+                Button::new("search-toggle")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Search)
+                    .tooltip(if open {
+                        "Close search"
+                    } else {
+                        "Search sessions and workspaces"
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.toggle_search(window, cx)
+                    })),
+            )
+            .when(open, |this| {
+                this.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.session_filter)),
+                )
+            })
+    }
+
+    /// Workspaces and the sessions inside them. The groups come from pi's own
+    /// session headers (`crate::session_index`); folding, order and the archive
+    /// filter are this client's view state.
+    fn workspace_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let groups = self.workspace_groups(cx);
+        let keys: Vec<String> = groups.iter().map(|group| group.key.clone()).collect();
         let current = self.status.session_file.clone();
-        let mut rows: Vec<Div> = Vec::new();
-        for (project, sessions) in &groups {
-            let mut body: Vec<Div> = Vec::new();
-            for session in sessions {
-                let session = session.clone();
-                let is_current =
-                    !current.is_empty() && current == session.path.display().to_string();
-                let label = session.label();
-                let meta = format!(
-                    "{} · {} msg · {}",
-                    crate::session_index::ago(session.modified, crate::session_index::now_ms()),
-                    session.messages,
-                    session.id.chars().take(8).collect::<String>()
-                );
-                let path = session.path.display().to_string();
-                let full_cwd = session
-                    .cwd
-                    .clone()
-                    .unwrap_or_else(|| "cwd unknown".to_string());
-                body.push(
-                    v_flex()
-                        .gap_0()
-                        .child(
-                            Button::new(format!("session-{path}"))
-                                .ghost()
-                                .xsmall()
-                                .w_full()
-                                .tooltip(full_cwd.clone())
-                                .label(if is_current {
-                                    format!("• {label}")
-                                } else {
-                                    label
-                                })
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.open_session(session.clone(), cx)
-                                })),
-                        )
-                        .child(
-                            div()
-                                .px_2()
-                                .truncate()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(meta),
-                        ),
+        let searching = !self.search_query(cx).trim().is_empty();
+        let mut rows: Vec<AnyElement> = Vec::new();
+
+        for (position, group) in groups.iter().enumerate() {
+            let collapsed = !group.flat && !searching && self.ws.is_collapsed(&group.key);
+            if !group.flat {
+                rows.push(
+                    self.workspace_row(
+                        theme,
+                        group,
+                        position > 0,
+                        position + 1 < keys.len(),
+                        collapsed,
+                        cx,
+                    )
+                    .into_any_element(),
                 );
             }
-            rows.push(
-                v_flex()
-                    .gap_0()
-                    .child(
-                        div()
-                            .px_2()
-                            .pt_1()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{project} ({})", sessions.len())),
-                    )
-                    .child(v_flex().gap_0().children(body)),
-            );
+            if collapsed {
+                continue;
+            }
+            for index in &group.sessions {
+                let session = &self.sessions[*index];
+                let archived = self.ws.is_archived(session);
+                rows.push(
+                    self.session_row(theme, session, &current, archived)
+                        .into_any_element(),
+                );
+            }
+            if group.sessions.is_empty() && !group.flat {
+                rows.push(
+                    h_flex()
+                        .px_2()
+                        .py_1()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("No sessions here yet."),
+                        )
+                        .child(
+                            Button::new(format!("empty-new-{}", group.key))
+                                .ghost()
+                                .xsmall()
+                                .label("Start one")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.action(UiAction::NewSession, window, cx)
+                                })),
+                        )
+                        .into_any_element(),
+                );
+            }
         }
+
         if rows.is_empty() {
             let reason = if self.index_files == 0 {
                 match &self.pi_config {
                     Some(config) => format!("No session files in {}.", config.sessions.display()),
                     None => "Reading pi's session store…".to_string(),
                 }
+            } else if searching {
+                "Nothing matches this search.".to_string()
             } else {
-                "No sessions match the filter.".to_string()
+                "No sessions in this view — check the archive filter.".to_string()
             };
             rows.push(
                 div()
@@ -179,7 +317,8 @@ impl PiApp {
                     .py_1()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(reason),
+                    .child(reason)
+                    .into_any_element(),
             );
         }
         if !self.index_diagnostics.is_empty() {
@@ -193,15 +332,289 @@ impl PiApp {
                         "{} file(s) skipped: {}",
                         self.index_diagnostics.len(),
                         truncate(&self.index_diagnostics[0], 40)
-                    )),
+                    ))
+                    .into_any_element(),
             );
         }
-        div()
-            .id("session-list")
-            .flex_shrink_0()
-            .max_h(px(260.))
-            .overflow_y_scroll()
-            .child(v_flex().gap_0p5().children(rows))
+        rows
+    }
+
+    /// One workspace: fold arrow, folder glyph, name, count and its own menu.
+    fn workspace_row(
+        &self,
+        theme: &Theme,
+        group: &model::Group,
+        can_up: bool,
+        can_down: bool,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let key = group.key.clone();
+        let label = group.label.clone();
+        let count = group.sessions.len();
+        let archived = group
+            .sessions
+            .iter()
+            .filter(|index| self.ws.is_archived(&self.sessions[**index]))
+            .count();
+        let key_for_toggle = key.clone();
+        let key_for_toggle_menu = key.clone();
+        let key_for_rename = key.clone();
+        let key_up = key.clone();
+        let key_down = key.clone();
+        let weak_rename = self.me.clone();
+        let weak_collapse = self.me.clone();
+        let weak_up = self.me.clone();
+        let weak_down = self.me.clone();
+        let muted = theme.muted_foreground;
+
+        h_flex()
+            .id(ElementId::Name(format!("workspace-{key}").into()))
+            .gap_1()
+            .px_1()
+            .py_0p5()
+            .items_center()
+            .child(
+                Button::new(format!("ws-fold-{key}"))
+                    .ghost()
+                    .xsmall()
+                    .icon(if collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_collapsed(&key_for_toggle, cx)
+                    })),
+            )
+            .child(
+                Icon::new(if collapsed {
+                    IconName::FolderClosed
+                } else {
+                    IconName::FolderOpen
+                })
+                .size_3()
+                .text_color(muted),
+            )
+            .child(div().flex_1().min_w_0().truncate().text_sm().child(label))
+            .when(archived > 0, |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("{archived} archived")),
+                )
+            })
+            .child(div().text_xs().text_color(muted).child(format!("{count}")))
+            .child(
+                Button::new(format!("ws-more-{key}"))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Ellipsis)
+                    .dropdown_menu(move |menu, _, _| {
+                        let rename = weak_rename.clone();
+                        let collapse = weak_collapse.clone();
+                        let up = weak_up.clone();
+                        let down = weak_down.clone();
+                        let key_rename = key_for_rename.clone();
+                        let key_collapse = key_for_toggle_menu.clone();
+                        let key_up = key_up.clone();
+                        let key_down = key_down.clone();
+                        menu.item(PopupMenuItem::new("Rename workspace…").on_click(
+                            move |_, window, cx| {
+                                if let Some(this) = rename.upgrade() {
+                                    let key = key_rename.clone();
+                                    this.update(cx, |app, cx| {
+                                        app.ws_rename_key = Some(key);
+                                        app.open_workspace_rename_dialog(window, cx);
+                                    });
+                                }
+                            },
+                        ))
+                        .item(
+                            PopupMenuItem::new(if collapsed { "Expand" } else { "Collapse" })
+                                .on_click(move |_, _, cx| {
+                                    if let Some(this) = collapse.upgrade() {
+                                        let key = key_collapse.clone();
+                                        this.update(cx, |app, cx| app.toggle_collapsed(&key, cx));
+                                    }
+                                }),
+                        )
+                        .separator()
+                        .item(PopupMenuItem::new("Move up").disabled(!can_up).on_click(
+                            move |_, _, cx| {
+                                if let Some(this) = up.upgrade() {
+                                    let key = key_up.clone();
+                                    this.update(cx, |app, cx| app.move_workspace(&key, -1, cx));
+                                }
+                            },
+                        ))
+                        .item(
+                            PopupMenuItem::new("Move down")
+                                .disabled(!can_down)
+                                .on_click(move |_, _, cx| {
+                                    if let Some(this) = down.upgrade() {
+                                        let key = key_down.clone();
+                                        this.update(cx, |app, cx| app.move_workspace(&key, 1, cx));
+                                    }
+                                }),
+                        )
+                    }),
+            )
+    }
+
+    /// One session: title, meta, current marker, and the actions pi can carry
+    /// out on it. In manual order the row can be dragged within its workspace.
+    fn session_row(
+        &self,
+        theme: &Theme,
+        session: &crate::session_index::IndexedSession,
+        current: &str,
+        archived: bool,
+    ) -> impl IntoElement {
+        let path = session.path.display().to_string();
+        let label = session.label();
+        let id = session.id.clone();
+        let meta = format!(
+            "{} · {} msg",
+            crate::session_index::ago(session.modified, crate::session_index::now_ms()),
+            session.messages
+        );
+        let is_current = !current.is_empty() && current == path;
+        let cwd = session
+            .cwd
+            .clone()
+            .unwrap_or_else(|| "cwd unknown".to_string());
+        let manual = self.ws.sort == model::Sort::Manual;
+        let hover = theme.muted.opacity(0.7);
+        let muted = theme.muted_foreground;
+        let active_bg = theme.muted;
+        let accent = theme.accent;
+
+        let open_path = path.clone();
+        let weak = self.me.clone();
+        let more_path = path.clone();
+        let rename_path = path.clone();
+        let rename_label = label.clone();
+        let archive_path = path.clone();
+        let copy_id = id.clone();
+        let drop_target = path.clone();
+        let weak_rename = self.me.clone();
+        let weak_archive = self.me.clone();
+        let weak_copy = self.me.clone();
+        let weak_drop = self.me.clone();
+
+        h_flex()
+            .id(ElementId::Name(format!("session-{path}").into()))
+            .w_full()
+            .gap_1()
+            .items_center()
+            .px_1()
+            .py_0p5()
+            .rounded(theme.radius)
+            .cursor_pointer()
+            .when(is_current, |this| this.bg(active_bg))
+            .hover(move |this| this.bg(hover))
+            .child(
+                // Only the text opens the session: the menu button next to it
+                // must keep its own clicks.
+                v_flex()
+                    .id(ElementId::Name(format!("session-open-{path}").into()))
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0()
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| {
+                        if let Some(this) = weak.upgrade() {
+                            let path = open_path.clone();
+                            this.update(cx, |app, cx| app.open_session_path(&path, cx));
+                        }
+                    })
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .when(archived, |this| this.text_color(muted))
+                                    .child(label),
+                            )
+                            .when(is_current, |this| {
+                                this.child(div().size(px(4.)).rounded_full().bg(accent))
+                            })
+                            .when(archived, |this| {
+                                this.child(div().text_xs().text_color(muted).child("archived"))
+                            }),
+                    )
+                    .child(div().truncate().text_xs().text_color(muted).child(meta)),
+            )
+            .child(
+                Button::new(format!("session-more-{path}"))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Ellipsis)
+                    .dropdown_menu(move |menu, _, _| {
+                        let rename = weak_rename.clone();
+                        let archive = weak_archive.clone();
+                        let copy = weak_copy.clone();
+                        let path = more_path.clone();
+                        let rpath = rename_path.clone();
+                        let rlabel = rename_label.clone();
+                        let apath = archive_path.clone();
+                        let cid = copy_id.clone();
+                        menu.item(
+                            PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
+                                if let Some(this) = rename.upgrade() {
+                                    let path = rpath.clone();
+                                    let label = rlabel.clone();
+                                    this.update(cx, |app, cx| {
+                                        app.rename_session_at(&path, &label, window, cx)
+                                    });
+                                }
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::new(if archived { "Unarchive" } else { "Archive" })
+                                .on_click(move |_, _, cx| {
+                                    if let Some(this) = archive.upgrade() {
+                                        let path = apath.clone();
+                                        this.update(cx, |app, cx| {
+                                            app.archive_session(&path, !archived, cx)
+                                        });
+                                    }
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Copy session ID")
+                                .disabled(cid.is_empty())
+                                .on_click(move |_, _, cx| {
+                                    if let Some(this) = copy.upgrade() {
+                                        let id = cid.clone();
+                                        this.update(cx, |app, cx| app.copy_session_id(&id, cx));
+                                    }
+                                }),
+                        )
+                        .separator()
+                        .item(PopupMenuItem::new(cwd.clone()).disabled(true))
+                        .item(PopupMenuItem::label(truncate(&path, 60)))
+                    }),
+            )
+            .when(manual, |this| {
+                this.on_drag(drop_target.clone(), move |label: &String, _, _, cx| {
+                    cx.new(|_| DraggedSession {
+                        label: label.clone(),
+                    })
+                })
+                .on_drop::<String>(move |moved, _, cx| {
+                    if let Some(this) = weak_drop.upgrade() {
+                        let target = drop_target.clone();
+                        this.update(cx, |app, cx| app.drop_session(moved, &target, cx));
+                    }
+                })
+            })
     }
 
     /// The one line that answers "which directory is pi in?" — the launch cwd,
@@ -255,46 +668,17 @@ impl PiApp {
             .bg(theme.sidebar)
             .p_2()
             .gap_1()
-            .child(
-                h_flex()
-                    .px_2()
-                    .py_1()
-                    .justify_between()
-                    .items_center()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("SESSIONS")
-                    .child(
-                        h_flex()
-                            .gap_0p5()
-                            .items_center()
-                            .child(format!("{}", self.sessions.len()))
-                            .child(
-                                Button::new("new-session")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Plus)
-                                    .tooltip("Start a new session")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.action(UiAction::NewSession, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("refresh-sessions")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::RotateCw)
-                                    .tooltip("Reload the session store and pi's facts")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.action(UiAction::Refresh, window, cx)
-                                    })),
-                            ),
-                    ),
-            )
-            .child(div().px_1().child(Input::new(&self.session_filter)))
+            .child(self.workspace_header(&theme, cx))
+            .child(self.search_row(cx))
             .child(self.workdir_line(&theme, cx))
-            .child(self.session_list(&theme, cx))
-            .child(div().flex_1())
+            .child(
+                v_flex()
+                    .id("workspace-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(v_flex().gap_0p5().children(self.workspace_rows(&theme, cx))),
+            )
             .child(
                 Button::new("open-settings")
                     .ghost()
@@ -1507,5 +1891,24 @@ impl PiApp {
                     .unwrap_or_default()
                     .to_string(),
             )
+    }
+}
+
+/// The chip that follows the pointer while a session is dragged.
+pub(super) struct DraggedSession {
+    label: String,
+}
+
+impl Render for DraggedSession {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(theme.accent)
+            .text_color(theme.accent_foreground)
+            .text_xs()
+            .child(self.label.clone())
     }
 }
